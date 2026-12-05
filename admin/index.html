@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta name="robots" content="noindex, nofollow">
+  <title>لوحة تحكم سَمر</title>
+  <link rel="icon" href="/assets/img/favicon.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=El+Messiri:wght@500;600;700&family=IBM+Plex+Sans+Arabic:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/admin-static/admin.css?v=__V__">
+  <script>/*__BOOT__*/</script>
+</head>
+<body>
+  <div class="app" id="app">
+    <aside class="sidebar" id="sidebar" aria-label="أقسام لوحة التحكم">
+      <div class="sb-brand">
+        <img src="/assets/img/favicon.svg" alt="" width="40" height="40">
+        <div>
+          <strong>لوحة تحكم سَمر</strong>
+          <span>إدارة الموقع والزوار</span>
+        </div>
+      </div>
+      <nav class="sb-nav" id="sb-nav"></nav>
+      <a class="sb-site" href="/" target="_blank" rel="noopener">فتح الموقع ↗</a>
+    </aside>
+    <div class="sb-backdrop" id="sb-backdrop"></div>
+
+    <div class="main">
+      <header class="topbar">
+        <button class="icon-btn sb-toggle" id="sb-toggle" type="button" aria-label="القائمة"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+        <div class="tb-title">
+          <h1 id="page-title">…</h1>
+          <p id="page-sub"></p>
+        </div>
+        <div class="tb-actions">
+          <span class="dirty-badge" id="dirty-badge" hidden>تغييرات غير محفوظة</span>
+          <button class="btn btn-ghost" id="btn-preview-toggle" type="button" hidden>المعاينة</button>
+          <button class="btn btn-ghost" id="btn-discard" type="button" disabled>تراجع</button>
+          <button class="btn btn-primary" id="btn-save" type="button" disabled>حفظ ونشر</button>
+        </div>
+      </header>
+
+      <div class="workspace" id="workspace">
+        <section class="editor" id="editor" aria-live="polite"></section>
+        <section class="preview" id="preview" aria-label="معاينة مباشرة">
+          <div class="pv-bar">
+            <span class="pv-title">معاينة مباشرة <small id="pv-state"></small></span>
+            <div class="seg" role="group" aria-label="حجم المعاينة">
+              <button type="button" data-device="desktop" aria-pressed="true">كمبيوتر</button>
+              <button type="button" data-device="mobile" aria-pressed="false">جوال</button>
+            </div>
+          </div>
+          <div class="pv-stage" id="pv-stage">
+            <iframe id="pv-frame" title="معاينة الموقع"></iframe>
+          </div>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <div id="modal-root"></div>
+  <div class="toasts" id="toasts" aria-live="polite"></div>
+
+  <script src="/admin-static/icons.js?v=__V__"></script>
+  <script src="/admin-static/charts.js?v=__V__"></script>
+  <script src="/admin-static/admin.js?v=__V__"></script>
+</body>
+</html>

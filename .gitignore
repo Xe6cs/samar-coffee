@@ -1,0 +1,19 @@
+# Dependencies
+node_modules/
+
+# Secrets & runtime data (do not publish)
+data/settings.json
+data/ADMIN-LINK.txt
+data/analytics/
+data/backups/
+
+# Uploaded media
+public/uploads/
+
+# Editor / tool config
+.claude/
+
+# Logs & OS files
+*.log
+.DS_Store
+Thumbs.db
