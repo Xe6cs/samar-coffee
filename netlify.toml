@@ -1,0 +1,62 @@
+﻿[build]
+  command = "node scripts/build-netlify.js"
+  publish = "dist/publish"
+  functions = "netlify/functions-runtime"
+
+[build.environment]
+  NODE_VERSION = "24"
+
+[functions]
+  node_bundler = "esbuild"
+  external_node_modules = ["pg"]
+  included_files = ["node_modules/**"]
+
+[functions.public-site]
+  included_files = ["node_modules/**", "public/assets/css/**", "public/assets/js/**", "public/assets/img/samar-mark.svg"]
+
+[functions.admin-pages]
+  included_files = ["node_modules/**", "admin/**", "public/assets/css/**", "public/assets/js/**", "src/icons.js"]
+
+[functions.admin-api]
+  included_files = ["node_modules/**", "public/assets/css/**", "public/assets/js/**", "public/assets/img/**"]
+
+# Role-specific builds select publish dir via SAMAR_DB_ROLE=web|admin|worker.
+# Web project must set SAMAR_DB_ROLE=web and never receive admin/worker secrets.
+# Admin project must set SAMAR_DB_ROLE=admin.
+
+[context.production]
+  command = "node scripts/build-netlify.js"
+
+[context.deploy-preview]
+  command = "node scripts/build-netlify.js"
+
+[context.branch-deploy]
+  command = "node scripts/build-netlify.js"
+
+[[headers]]
+  for = "/*"
+  [headers.values]
+    X-Content-Type-Options = "nosniff"
+    Referrer-Policy = "strict-origin-when-cross-origin"
+
+[[headers]]
+  for = "/assets/*"
+  [headers.values]
+    Cache-Control = "public, max-age=0, must-revalidate"
+
+[[headers]]
+  for = "/assets/versioned/*"
+  [headers.values]
+    Cache-Control = "public, max-age=31536000, immutable"
+
+[[headers]]
+  for = "/admin/*"
+  [headers.values]
+    Cache-Control = "no-store"
+    X-Robots-Tag = "noindex, nofollow"
+
+[[headers]]
+  for = "/api/*"
+  [headers.values]
+    Cache-Control = "no-store"
+

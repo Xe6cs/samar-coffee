@@ -14,6 +14,18 @@
   <script>/*__BOOT__*/</script>
 </head>
 <body>
+  <section class="login-screen" id="login-screen" hidden aria-label="تسجيل الدخول">
+    <form class="login-card" id="login-form">
+      <img src="/assets/img/favicon.svg" alt="" width="52" height="52">
+      <h1>لوحة تحكم سَمر</h1>
+      <p>سجّل الدخول بحساب المالك المحلي للمتابعة.</p>
+      <label class="field"><span>البريد الإلكتروني</span><input class="input" id="login-email" type="email" autocomplete="username" required></label>
+      <label class="field"><span>كلمة المرور</span><input class="input" id="login-password" type="password" autocomplete="current-password" required></label>
+      <p class="login-error" id="login-error" role="alert" hidden></p>
+      <button class="btn btn-primary" id="login-submit" type="submit">دخول</button>
+    </form>
+  </section>
+
   <div class="app" id="app">
     <aside class="sidebar" id="sidebar" aria-label="أقسام لوحة التحكم">
       <div class="sb-brand">
@@ -36,8 +48,12 @@
           <p id="page-sub"></p>
         </div>
         <div class="tb-actions">
+          <span class="tb-user" id="tb-user" hidden></span>
+          <button class="btn btn-ghost btn-sm" id="btn-logout" type="button" hidden>خروج</button>
           <span class="dirty-badge" id="dirty-badge" hidden>تغييرات غير محفوظة</span>
+          <span class="draft-status" id="draft-status" role="status" hidden></span>
           <button class="btn btn-ghost" id="btn-preview-toggle" type="button" hidden>المعاينة</button>
+          <button class="btn btn-ghost" id="btn-save-draft" type="button" hidden disabled>حفظ المسودة</button>
           <button class="btn btn-ghost" id="btn-discard" type="button" disabled>تراجع</button>
           <button class="btn btn-primary" id="btn-save" type="button" disabled>حفظ ونشر</button>
         </div>

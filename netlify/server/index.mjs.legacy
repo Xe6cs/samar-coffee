@@ -1,0 +1,6 @@
+if (process.env.SAMAR_DB_PROFILE !== 'cloud' || process.env.CONTENT_SOURCE !== 'db' ||
+    !['web', 'admin'].includes(process.env.SAMAR_DB_ROLE) || !process.env.PORT) {
+  throw new Error('Netlify requires the cloud web or admin runtime environment');
+}
+
+await import('../../server.js');

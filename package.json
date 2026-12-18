@@ -6,9 +6,26 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "dev": "node server.js --open"
+    "dev": "node server.js --open",
+    "db:setup": "node scripts/setup-local-db.js",
+    "db:mark-test": "node scripts/setup-local-db.js --test",
+    "db:reset": "node scripts/setup-local-db.js --reset",
+    "export:published": "node scripts/export-published.js",
+    "test:e2e": "node scripts/e2e-local.js",
+    "test:media": "node scripts/media-e2e.js",
+    "test:cloud-local": "node scripts/cloud-readiness-e2e.js",
+    "test:migration-local": "node scripts/cloud-migration-e2e.js",
+    "test:precloud-local": "node scripts/precloud-hardening-e2e.js",
+    "test:precloud-migrations": "node scripts/precloud-migrations-e2e.js",
+    "db:bootstrap-cloud": "node scripts/bootstrap-cloud.js",
+    "media:maintenance": "node scripts/media-maintenance.js",
+    "backup": "node scripts/backup-local.js",
+    "restore": "node scripts/restore-local.js"
   },
   "engines": {
     "node": ">=18"
+  },
+  "dependencies": {
+    "pg": "^8.23.1"
   }
 }

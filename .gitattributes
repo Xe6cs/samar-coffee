@@ -1,0 +1,2 @@
+# Preserve the exact bytes of the SQL already applied to the hosted ledger.
+supabase/migrations/*.sql -text

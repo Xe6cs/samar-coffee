@@ -1,120 +1,139 @@
-/* إحصاءات سَمر — مجهولة الهوية: لا كوكيز، لا عناوين IP، لا بيانات شخصية.
-   يُرسل: مشاهدة الصفحة، الأقسام التي وصلها الزائر، النقرات المهمة، ومدة البقاء. */
+/* Counts public page impressions, section reaches and categorized clicks. */
 (function () {
   'use strict';
   var cfg = window.SAMAR || {};
-  if (!cfg.track || !window.JSON) return;
-  try { if (localStorage.getItem('samar_admin') === '1') return; } catch (e) { /* ignore */ }
-  if (navigator.doNotTrack === '1' || window.doNotTrack === '1') return;
+  var page = location.pathname;
+  if (!cfg.track || window.top !== window.self || (page !== '/' && page !== '/index.html')) return;
+  if (!window.fetch || !window.crypto || !window.crypto.getRandomValues) return;
+  try { if (localStorage.getItem('samar_admin') === '1') return; } catch (_) { /* storage can be disabled */ }
+  if (navigator.doNotTrack === '1' || window.doNotTrack === '1' || navigator.globalPrivacyControl === true) return;
   if (navigator.webdriver || /bot|crawl|spider|headless|lighthouse/i.test(navigator.userAgent)) return;
 
-  var ENDPOINT = '/api/track';
-  var SESSION_IDLE = 30 * 60 * 1000;
-
-  function rid() {
-    var s = '';
-    try {
-      var a = new Uint8Array(12);
-      (window.crypto || window.msCrypto).getRandomValues(a);
-      for (var i = 0; i < a.length; i++) s += (a[i] % 36).toString(36);
-    } catch (e) { s = Math.random().toString(36).slice(2) + Date.now().toString(36); }
-    return s.slice(0, 16);
-  }
-  function store(kind) { try { return window[kind]; } catch (e) { return null; } }
-  var ls = store('localStorage'), ss = store('sessionStorage');
-  function get(st, k) { try { return st && st.getItem(k); } catch (e) { return null; } }
-  function set(st, k, v) { try { if (st) st.setItem(k, v); } catch (e) { /* ignore */ } }
-
-  var newVisitor = 0;
-  var vid = get(ls, 'samar_vid');
-  if (!vid) { vid = rid(); newVisitor = 1; set(ls, 'samar_vid', vid); }
-
-  var now = Date.now();
-  var sid = get(ss, 'samar_sid');
-  var last = Number(get(ss, 'samar_last') || 0);
-  if (!sid || now - last > SESSION_IDLE) { sid = rid(); set(ss, 'samar_sid', sid); }
-  set(ss, 'samar_last', String(now));
-
-  function send(type, data) {
-    var p = { t: type, v: vid, s: sid };
-    for (var k in data) if (Object.prototype.hasOwnProperty.call(data, k)) p[k] = data[k];
-    var body = JSON.stringify(p);
-    set(ss, 'samar_last', String(Date.now()));
-    try {
-      if (navigator.sendBeacon && navigator.sendBeacon(ENDPOINT, new Blob([body], { type: 'text/plain' }))) return;
-    } catch (e) { /* fall through */ }
-    try { fetch(ENDPOINT, { method: 'POST', body: body, keepalive: true, headers: { 'Content-Type': 'text/plain' } }); } catch (e) { /* ignore */ }
+  function eventId() {
+    var bytes = window.crypto.getRandomValues(new Uint8Array(16));
+    bytes[6] = (bytes[6] & 15) | 64;
+    bytes[8] = (bytes[8] & 63) | 128;
+    var hex = Array.from(bytes, function (n) { return n.toString(16).padStart(2, '0'); }).join('');
+    return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
   }
 
-  /* ---- page view ---- */
-  var ref = '';
-  try { if (document.referrer && new URL(document.referrer).host !== location.host) ref = document.referrer; } catch (e) { /* ignore */ }
-  var q = new URLSearchParams(location.search);
-  var utm = {};
-  ['source', 'medium', 'campaign'].forEach(function (k) { var v = q.get('utm_' + k); if (v) utm[k] = v; });
-  var tz = '';
-  try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (e) { /* ignore */ }
-  send('pageview', {
-    p: location.pathname, r: ref, u: utm, l: navigator.language || '', z: tz,
-    w: screen.width, h: screen.height, n: newVisitor
-  });
+  var queue = [];
+  var flushTimer = null;
+  var flushing = false;
 
-  /* ---- sections reached ---- */
+  function scheduleFlush() {
+    if (flushTimer) return;
+    flushTimer = setTimeout(function () { flushTimer = null; flush(); }, 1500);
+  }
+
+  async function postBatch(batch) {
+    for (var attempt = 0; attempt < 2; attempt++) {
+      var controller = window.AbortController ? new AbortController() : null;
+      var timeout = controller && setTimeout(function () { controller.abort(); }, 3500);
+      try {
+        var result = await fetch('/api/track', {
+          method: 'POST', body: JSON.stringify({ events: batch }), keepalive: true, mode: 'same-origin', credentials: 'omit',
+          referrer: location.origin + page, referrerPolicy: 'same-origin',
+          headers: { 'Content-Type': 'application/json' }, signal: controller ? controller.signal : undefined
+        });
+        if (result.status === 204) return;
+        if (result.status === 200) {
+          var receipt = await result.json();
+          if (receipt.ok) return;
+          if (Array.isArray(receipt.results) && receipt.results.length === batch.length) {
+            batch = batch.filter(function (_, i) { return receipt.results[i].retryable === true; });
+            if (!batch.length) return;
+          }
+        } else if (result.status !== 429 && result.status < 500) return;
+      } catch (_) { /* Activity must not affect the menu or link navigation. */ }
+      finally { clearTimeout(timeout); }
+      if (!attempt) await new Promise(function (resolve) { setTimeout(resolve, 600); });
+    }
+  }
+
+  async function flush() {
+    if (flushing || !queue.length) return;
+    flushing = true;
+    var batch = queue.splice(0, 20);
+    try {
+      await postBatch(batch);
+    } finally {
+      flushing = false;
+      if (queue.length) scheduleFlush();
+    }
+  }
+
+  function send(type, detail) {
+    // Preserve one event ID per logical event; retries reuse same body.
+    if (queue.length >= 40) return;
+    queue.push(Object.assign({ id: eventId(), type: type }, detail || {}));
+    if (type === 'pageview') { flush(); return; }
+    if (queue.length >= 8) { flush(); return; }
+    scheduleFlush();
+  }
+
+  function flushOnLeave() {
+    if (!queue.length) return;
+    var batch = queue.splice(0, 20);
+    var body = JSON.stringify({ events: batch });
+    try {
+      if (navigator.sendBeacon) {
+        var blob = new Blob([body], { type: 'application/json' });
+        if (navigator.sendBeacon('/api/track', blob)) return;
+      }
+    } catch (_) { /* fall through */ }
+    // fallback keepalive fetch
+    try { fetch('/api/track', { method: 'POST', body: body, keepalive: true, mode: 'same-origin', credentials: 'omit', headers: { 'Content-Type': 'application/json' } }); } catch (_) {}
+  }
+
+  var referrerHost;
+  try {
+    var from = new URL(document.referrer);
+    if (from.origin !== location.origin && /^https?:$/.test(from.protocol)) referrerHost = from.hostname;
+  } catch (_) { /* opening without a referrer is normal */ }
+  var utm = (new URLSearchParams(location.search).get('utm_source') || '').trim().toLowerCase();
+  var knownUtm = /^(qr|qr-code|qrcode|menu|ig|insta|instagram|fb|facebook|wa|whatsapp|snap|snapchat|tiktok|google|x|twitter|telegram|bing|yahoo|duckduckgo)$/;
+  send('pageview', { referrerHost: referrerHost, utm: knownUtm.test(utm) ? utm : undefined });
+
   if ('IntersectionObserver' in window) {
-    var seen = {};
-    var obs = new IntersectionObserver(function (entries) {
-      entries.forEach(function (en) {
-        if (!en.isIntersecting) return;
-        var name = en.target.getAttribute('data-track-section');
-        if (seen[name]) return;
-        seen[name] = 1;
-        send('section', { sec: name });
-        obs.unobserve(en.target);
+    var seen = new Set();
+    var observer = new IntersectionObserver(function (entries) {
+      entries.forEach(function (entry) {
+        if (!entry.isIntersecting) return;
+        observer.unobserve(entry.target);
+        var section = entry.target.getAttribute('data-track-section');
+        if (seen.has(section)) return;
+        seen.add(section);
+        send('section', { target: section });
       });
-    }, { threshold: 0.35 });
-    var secs = document.querySelectorAll('[data-track-section]');
-    for (var i = 0; i < secs.length; i++) obs.observe(secs[i]);
+    });
+    document.querySelectorAll('[data-track-section]').forEach(function (node) { observer.observe(node); });
   }
 
-  /* ---- clicks ---- */
-  function classify(a) {
-    var href = a.getAttribute('href') || '';
-    if (/maps\.(app\.)?goo\.gl|google\.[a-z.]+\/maps|maps\.google|maps\.apple/i.test(href)) return 'maps';
-    if (/instagram\.com|instagr\.am/i.test(href)) return 'instagram';
-    if (/wa\.me|whatsapp\.com/i.test(href)) return 'whatsapp';
+  function actionFor(element) {
+    var declared = element.getAttribute('data-track');
+    if (element.tagName !== 'A') return declared;
+    var href = element.getAttribute('href') || '';
     if (/^tel:/i.test(href)) return 'phone';
     if (/^mailto:/i.test(href)) return 'email';
-    if (/^https?:/i.test(href)) return 'external';
-    return null;
+    try {
+      var url = new URL(href);
+      var host = url.hostname.toLowerCase();
+      if (/^(maps(?:.app)?.goo.gl|goo.gl|maps.apple.com|maps.google.[a-z.]+)$/.test(host) ||
+          (/(^|\.)google.[a-z.]+$/.test(host) && /^\/maps(?:\/|$)/.test(url.pathname))) return 'maps';
+      if (/(^|\.)(instagram\.com|instagr\.am)$/.test(host)) return 'instagram';
+      if (/(^|\.)(whatsapp\.com|wa\.me)$/.test(host)) return 'whatsapp';
+      if (/^https?:$/.test(url.protocol)) return declared || 'external';
+    } catch (_) { /* in-page navigation is represented by its declared category */ }
+    return declared;
   }
-  document.addEventListener('click', function (e) {
-    var el = e.target.closest ? e.target.closest('a, [data-track]') : null;
-    if (!el) return;
-    var action = el.tagName === 'A' ? classify(el) : null;
-    var declared = el.getAttribute('data-track');
-    if (!action) action = declared;
-    if (!action) return;
-    var label = el.getAttribute('data-track-label') || (el.textContent || '').replace(/\s+/g, ' ').trim();
-    if (action === 'external') { try { label = new URL(el.href).hostname; } catch (err) { /* ignore */ } }
-    send('click', { a: action, lb: label.slice(0, 120) });
+  document.addEventListener('click', function (event) {
+    var element = event.target.closest ? event.target.closest('a, [data-track]') : null;
+    if (!element) return;
+    var action = actionFor(element);
+    if (action) send('click', { target: action });
   }, true);
 
-  /* ---- engagement time ---- */
-  var active = 0, since = document.visibilityState === 'visible' ? Date.now() : 0, maxScroll = 0;
-  function tick() { if (since) { active += Date.now() - since; since = Date.now(); } }
-  window.addEventListener('scroll', function () {
-    var h = document.documentElement;
-    var pct = Math.round((h.scrollTop + window.innerHeight) / Math.max(1, h.scrollHeight) * 100);
-    if (pct > maxScroll) maxScroll = Math.min(100, pct);
-  }, { passive: true });
-  document.addEventListener('visibilitychange', function () {
-    if (document.visibilityState === 'hidden') { tick(); since = 0; send('leave', { d: active, sc: maxScroll }); }
-    else { since = Date.now(); }
-  });
-  window.addEventListener('pagehide', function () { tick(); send('leave', { d: active, sc: maxScroll }); });
-  setInterval(function () {
-    if (document.visibilityState !== 'visible') return;
-    tick();
-    send('ping', { d: active, sc: maxScroll });
-  }, 60000);
+  document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'hidden') flushOnLeave(); });
+  window.addEventListener('pagehide', flushOnLeave);
 })();

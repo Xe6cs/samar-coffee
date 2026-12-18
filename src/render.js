@@ -5,8 +5,12 @@
 const fs = require('fs');
 const path = require('path');
 const ICONS = require('./icons');
+const { fingerprintedAssets } = require('./static-assets');
+// Only bundles rendering HTML include these files. Resolve when rendering.
+let versionedAssets;
 
-const MARK_FILE = path.join(__dirname, '..', 'public', 'assets', 'img', 'samar-mark.svg');
+const MARK_FILE = path.join(process.env.LAMBDA_TASK_ROOT || path.resolve(__dirname, '..'),
+  'public', 'assets', 'img', 'samar-mark.svg');
 let MARK = { viewBox: '0 0 100 40', paths: '' };
 try {
   const svg = fs.readFileSync(MARK_FILE, 'utf8');
@@ -40,9 +44,10 @@ function safeUrl(v) {
   if (!/^[a-z][a-z0-9+.-]*:/i.test(s)) return s; // relative path
   return '';
 }
-function safeImg(v) {
+function safeImg(v, opts) {
   const s = String(v || '').trim();
   if (/^\/(assets|uploads)\/[^"'<>\s]+$/.test(s)) return s;
+  if (opts?.preview && /^\/media\/preview\/[a-f0-9-]{36}\?exp=\d+&sig=[A-Za-z0-9_-]{43}$/.test(s)) return s;
   if (/^https:\/\/[^"'<>\s]+$/.test(s)) return s;
   return '';
 }
@@ -94,8 +99,8 @@ function list(arr) { return Array.isArray(arr) ? arr : []; }
 function logo(c, cls, opts) {
   const b = c.brand || {};
   const label = esc(b.nameAr || 'سَمر');
-  if (b.logoType === 'image' && safeImg(b.logoImage)) {
-    return '<img class="' + cls + ' logo-img" src="' + esc(safeImg(b.logoImage)) + '" alt="' + (opts && opts.decorative ? '' : label) + '">';
+  if (b.logoType === 'image' && safeImg(b.logoImage, opts)) {
+    return '<img class="' + cls + ' logo-img" src="' + esc(safeImg(b.logoImage, opts)) + '" alt="' + (opts && opts.decorative ? '' : label) + '">';
   }
   if (MARK.paths) {
     return '<svg class="' + cls + '" viewBox="' + MARK.viewBox + '"' + (opts && opts.decorative ? ' aria-hidden="true"' : ' role="img" aria-label="' + label + '"') + '><use href="#samar-mark"/></svg>';
@@ -108,7 +113,7 @@ function hoursMeta(c) {
   return '<li><strong data-open-status>—</strong><span data-hours-short>' + esc((c.hours || {}).short || '') + '</span></li>';
 }
 
-function renderHero(c) {
+function renderHero(c, opts) {
   const h = c.hero || {};
   const b = c.brand || {};
   const meta = list(h.meta).map(m => m.kind === 'hours'
@@ -135,14 +140,14 @@ function renderHero(c) {
           <p class="hero-tagline reveal">${esc(h.tagline)}${h.taglineAccent ? ' <em>' + esc(h.taglineAccent) + '</em>' : ''}</p>
           ${h.lead ? `<p class="hero-lead reveal">${rich(h.lead)}</p>` : ''}
           <div class="hero-actions reveal">
-            ${h.primaryCta && h.primaryCta.label ? `<a class="btn btn-caramel"${linkAttrs(h.primaryCta.href, c, 'cta')} data-track-label="${esc(h.primaryCta.label)}">${esc(h.primaryCta.label)}</a>` : ''}
-            ${h.secondaryCta && h.secondaryCta.label ? `<a class="btn btn-ghost"${linkAttrs(h.secondaryCta.href, c, 'cta')} data-track-label="${esc(h.secondaryCta.label)}">${icon(h.secondaryCta.icon)} ${esc(h.secondaryCta.label)}</a>` : ''}
+            ${h.primaryCta && h.primaryCta.label ? `<a class="btn btn-caramel"${linkAttrs(h.primaryCta.href, c, 'cta')}>${esc(h.primaryCta.label)}</a>` : ''}
+            ${h.secondaryCta && h.secondaryCta.label ? `<a class="btn btn-ghost"${linkAttrs(h.secondaryCta.href, c, 'cta')}>${icon(h.secondaryCta.icon)} ${esc(h.secondaryCta.label)}</a>` : ''}
           </div>
           ${meta ? `<ul class="hero-meta reveal" aria-label="معلومات سريعة">${meta}</ul>` : ''}
         </div>
         <div class="hero-visual reveal" aria-hidden="true">
-          ${safeImg(h.mainImage) ? `<figure class="arch arch-lg"><img src="${esc(safeImg(h.mainImage))}" alt="" fetchpriority="high"></figure>` : ''}
-          ${safeImg(h.secondaryImage) ? `<figure class="arch-sm"><img src="${esc(safeImg(h.secondaryImage))}" alt=""></figure>` : ''}
+          ${safeImg(h.mainImage, opts) ? `<figure class="arch arch-lg"><img src="${esc(safeImg(h.mainImage, opts))}" alt="" fetchpriority="high"></figure>` : ''}
+          ${safeImg(h.secondaryImage, opts) ? `<figure class="arch-sm"><img src="${esc(safeImg(h.secondaryImage, opts))}" alt=""></figure>` : ''}
           ${h.showMoon !== false ? '<div class="moon"></div>' : ''}
           ${stamp}
         </div>
@@ -161,7 +166,7 @@ function renderMarquee(c) {
     </div>`;
 }
 
-function renderStory(c) {
+function renderStory(c, opts) {
   const s = c.story || {};
   const paras = list(s.paragraphs).filter(Boolean).map(p => `<p class="reveal">${rich(p)}</p>`).join('');
   const pillars = list(s.pillars).map(p => `
@@ -173,7 +178,7 @@ function renderStory(c) {
     <section class="section story" id="story" data-track-section="story" aria-labelledby="story-title">
       <div class="container story-grid">
         <div class="story-media reveal">
-          ${safeImg(s.image) ? `<figure class="arch arch-story"><img src="${esc(safeImg(s.image))}" alt="${esc(s.imageAlt)}" loading="lazy"></figure>` : ''}
+          ${safeImg(s.image, opts) ? `<figure class="arch arch-story"><img src="${esc(safeImg(s.image, opts))}" alt="${esc(s.imageAlt)}" loading="lazy"></figure>` : ''}
           ${s.badgeNumber || s.badgeText ? `<div class="story-badge"><span class="num">${esc(s.badgeNumber)}</span><span class="txt">${esc(s.badgeText)}</span></div>` : ''}
         </div>
         <div class="story-copy">
@@ -186,12 +191,12 @@ function renderStory(c) {
     </section>`;
 }
 
-function renderSignatures(c) {
+function renderSignatures(c, opts) {
   const s = c.signatures || {};
   const items = list(s.items);
   const cards = items.map((it, i) => `
           <article class="sig-card${items.length === 3 && i === 1 ? ' sig-card--tall' : ''} reveal">
-            ${safeImg(it.image) ? `<figure><img src="${esc(safeImg(it.image))}" alt="${esc(it.alt)}" loading="lazy"${it.imagePosition && it.imagePosition !== 'center' ? ` style="object-position:${esc(it.imagePosition.replace(/[^\w\s%.-]/g, ''))}"` : ''}></figure>` : ''}
+            ${safeImg(it.image, opts) ? `<figure><img src="${esc(safeImg(it.image, opts))}" alt="${esc(it.alt)}" loading="lazy"${it.imagePosition && it.imagePosition !== 'center' ? ` style="object-position:${esc(it.imagePosition.replace(/[^\w\s%.-]/g, ''))}"` : ''}></figure>` : ''}
             <div class="sig-body">
               ${it.tag ? `<span class="tag${it.tagStyle === 'accent' ? ' tag-caramel' : ''}">${esc(it.tag)}</span>` : ''}
               <h3>${esc(it.title)}</h3>
@@ -211,10 +216,10 @@ function renderSignatures(c) {
     </section>`;
 }
 
-function renderMenu(c) {
+function renderMenu(c, opts) {
   const m = c.menu || {};
   const cats = list(m.categories).filter(cat => cat && cat.name);
-  const tabs = cats.map((cat, i) => `<button role="tab" id="tab-${i}" aria-controls="panel-${i}" aria-selected="${i === 0}"${i ? ' tabindex="-1"' : ''} data-track="menu-tab" data-track-label="${esc(cat.name)}">${esc(cat.name)}</button>`).join('');
+  const tabs = cats.map((cat, i) => `<button role="tab" id="tab-${i}" aria-controls="panel-${i}" aria-selected="${i === 0}"${i ? ' tabindex="-1"' : ''} data-track="menu-tab">${esc(cat.name)}</button>`).join('');
   const price = p => {
     const v = String(p || '').trim();
     if (!v) return '';
@@ -223,12 +228,18 @@ function renderMenu(c) {
   };
   const panels = cats.map((cat, i) => `
           <div class="menu-panel" role="tabpanel" id="panel-${i}" aria-labelledby="tab-${i}"${i ? ' hidden' : ''}>
-            <ul class="menu-list">${list(cat.items).map(it => `
-              <li class="menu-item${it.featured ? ' featured' : ''}">
-                <div class="mi-head"><h3>${esc(it.name)}</h3><span class="leader"></span><span class="price">${price(it.price)}</span></div>
-                ${it.desc ? `<p>${esc(it.desc)}</p>` : ''}
-                ${it.badge ? `<span class="badge">${esc(it.badge)}</span>` : ''}
-              </li>`).join('')}
+            <ul class="menu-list">${list(cat.items).map(it => {
+              const img = safeImg(it.image, opts);
+              return `
+              <li class="menu-item${it.featured ? ' featured' : ''}${img ? ' has-image' : ''}">
+                ${img ? `<figure class="menu-item-pic"><img src="${esc(img)}" alt="${esc(it.name)}" loading="lazy" decoding="async"></figure>` : ''}
+                <div class="menu-item-body">
+                  <div class="mi-head"><h3>${esc(it.name)}</h3><span class="leader"></span><span class="price">${price(it.price)}</span></div>
+                  ${it.desc ? `<p>${esc(it.desc)}</p>` : ''}
+                  ${it.badge ? `<span class="badge">${esc(it.badge)}</span>` : ''}
+                </div>
+              </li>`;
+            }).join('')}
             </ul>
           </div>`).join('');
   const note = m.note || (m.noteLink && m.noteLink.label)
@@ -248,7 +259,7 @@ function renderMenu(c) {
     </section>`;
 }
 
-function renderCraft(c) {
+function renderCraft(c, opts) {
   const s = c.craft || {};
   const steps = list(s.steps).map((st, i) => `
             <li class="reveal">
@@ -265,20 +276,20 @@ function renderCraft(c) {
           ${steps ? `<ol class="steps">${steps}</ol>` : ''}
         </div>
         <div class="craft-media reveal">
-          ${safeImg(s.mainImage) ? `<figure class="craft-main"><img src="${esc(safeImg(s.mainImage))}" alt="${esc(s.mainAlt)}" loading="lazy"></figure>` : ''}
-          ${safeImg(s.sideImage) ? `<figure class="craft-side arch"><img src="${esc(safeImg(s.sideImage))}" alt="${esc(s.sideAlt)}" loading="lazy"></figure>` : ''}
+          ${safeImg(s.mainImage, opts) ? `<figure class="craft-main"><img src="${esc(safeImg(s.mainImage, opts))}" alt="${esc(s.mainAlt)}" loading="lazy"></figure>` : ''}
+          ${safeImg(s.sideImage, opts) ? `<figure class="craft-side arch"><img src="${esc(safeImg(s.sideImage, opts))}" alt="${esc(s.sideAlt)}" loading="lazy"></figure>` : ''}
         </div>
       </div>
     </section>`;
 }
 
-function renderVoices(c) {
+function renderVoices(c, opts) {
   const v = c.voices || {};
   const quotes = list(v.quotes).filter(Boolean);
   if (!quotes.length) return '';
   return `
     <section class="voices" id="voices" data-track-section="voices" aria-labelledby="voices-title">
-      ${safeImg(v.bgImage) ? `<div class="voices-bg" aria-hidden="true"><img src="${esc(safeImg(v.bgImage))}" alt="" loading="lazy"></div>` : '<div class="voices-bg" aria-hidden="true"></div>'}
+      ${safeImg(v.bgImage, opts) ? `<div class="voices-bg" aria-hidden="true"><img src="${esc(safeImg(v.bgImage, opts))}" alt="" loading="lazy"></div>` : '<div class="voices-bg" aria-hidden="true"></div>'}
       <div class="container">
         <h2 class="visually-hidden" id="voices-title">من تعليقات زوارنا</h2>
         <div class="quotes" data-quotes>
@@ -290,9 +301,9 @@ function renderVoices(c) {
     </section>`;
 }
 
-function renderGallery(c) {
+function renderGallery(c, opts) {
   const g = c.gallery || {};
-  const items = list(g.items).filter(it => safeImg(it.image));
+  const items = list(g.items).filter(it => safeImg(it.image, opts));
   const btn = g.button && g.button.show !== false && g.button.label
     ? `<a class="btn btn-outline reveal"${linkAttrs(g.button.href, c)}>${icon(g.button.icon)} <bdi>${esc(g.button.label)}</bdi></a>` : '';
   return `
@@ -306,7 +317,7 @@ function renderGallery(c) {
           ${btn}
         </header>
         <div class="masonry">
-          ${items.map(it => `<button class="tile${it.size === 'tall' ? ' t-tall' : it.size === 'wide' ? ' t-wide' : ''} reveal" data-full="${esc(safeImg(it.image))}" data-track="gallery" data-track-label="${esc(it.alt || it.image)}" aria-label="عرض الصورة: ${esc(it.alt)}"><img src="${esc(safeImg(it.image))}" alt="${esc(it.alt)}" loading="lazy"></button>`).join('\n          ')}
+          ${items.map(it => `<button class="tile${it.size === 'tall' ? ' t-tall' : it.size === 'wide' ? ' t-wide' : ''} reveal" data-full="${esc(safeImg(it.image, opts))}" data-track="gallery" aria-label="عرض الصورة: ${esc(it.alt)}"><img src="${esc(safeImg(it.image, opts))}" alt="${esc(it.alt)}" loading="lazy"></button>`).join('\n          ')}
         </div>
       </div>
     </section>`;
@@ -376,6 +387,10 @@ function render(content, options) {
   const meta = c.meta || {};
   const b = c.brand || {};
   const v = '?v=' + encodeURIComponent(opts.assetVersion);
+  if (process.env.LAMBDA_TASK_ROOT && !opts.staticExport) {
+    versionedAssets ||= fingerprintedAssets(process.env.LAMBDA_TASK_ROOT);
+  }
+  const assetUrl = file => (!opts.staticExport && versionedAssets?.[file]) || `/assets/${file}${v}`;
   const layout = list(c.layout).filter(s => s && RENDERERS[s.id]);
   const visible = new Set(layout.filter(s => s.visible !== false).map(s => s.id));
 
@@ -384,7 +399,7 @@ function render(content, options) {
     return it.label && !(h.charAt(0) === '#' && RENDERERS[h.slice(1)] && !visible.has(h.slice(1)));
   });
   const cta = (c.nav || {}).cta || {};
-  const nav = navItems.map(it => `<li><a${linkAttrs(it.href, c)} data-track="nav" data-track-label="${esc(it.label)}">${esc(it.label)}</a></li>`).join('\n          ');
+  const nav = navItems.map(it => `<li><a${linkAttrs(it.href, c)} data-track="nav">${esc(it.label)}</a></li>`).join('\n          ');
 
   let marqueeDone = false;
   const sections = layout.filter(s => s.visible !== false).map(s => {
@@ -443,7 +458,7 @@ function render(content, options) {
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@500;600;700&family=El+Messiri:wght@400;500;600;700&family=IBM+Plex+Sans+Arabic:wght@300;400;500;600&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/assets/css/style.css${v}">
+  <link rel="stylesheet" href="${assetUrl('css/style.css')}">
   ${themeCss(c.theme) ? `<style>${themeCss(c.theme)}</style>` : ''}
   <script>document.documentElement.classList.add('js');window.SAMAR=${JSON.stringify(config).replace(/</g, '\\u003c')};</script>
   <script type="application/ld+json">${JSON.stringify(ld).replace(/</g, '\\u003c')}</script>${previewExtras}
@@ -458,14 +473,14 @@ function render(content, options) {
   <header class="site-header" id="top">
     <div class="container header-inner">
       <a class="brand" href="#top" aria-label="${esc(b.nameAr)} — الصفحة الرئيسية">
-        ${logo(c, 'brand-mark', { decorative: true })}
+        ${logo(c, 'brand-mark', { preview: opts.preview, decorative: true })}
         ${b.showLatin !== false && b.nameLatin ? `<span class="brand-latin">${esc(b.nameLatin)}</span>` : ''}
       </a>
       <nav class="main-nav" id="main-nav" aria-label="القائمة الرئيسية">
         <ul>
           ${nav}
         </ul>
-        ${cta.show !== false && cta.label ? `<a class="btn btn-caramel nav-cta"${linkAttrs(cta.href, c, 'cta')} data-track-label="${esc(cta.label)}">${icon(cta.icon)} ${esc(cta.label)}</a>` : ''}
+        ${cta.show !== false && cta.label ? `<a class="btn btn-caramel nav-cta"${linkAttrs(cta.href, c, 'cta')}>${icon(cta.icon)} ${esc(cta.label)}</a>` : ''}
       </nav>
       <button class="nav-toggle" type="button" aria-controls="main-nav" aria-expanded="false" aria-label="فتح القائمة">
         <span></span><span></span><span></span>
@@ -480,7 +495,7 @@ ${body}
   <footer class="site-footer">
     <div class="container footer-grid">
       <div class="footer-brand">
-        ${logo(c, 'footer-mark')}
+        ${logo(c, 'footer-mark', opts)}
         ${b.showLatin !== false && b.nameLatin ? `<span class="brand-latin">${esc(b.nameLatin)}</span>` : ''}
         ${footer.text ? `<p>${esc(footer.text)}</p>` : ''}
       </div>
@@ -489,7 +504,7 @@ ${body}
       </nav>` : '<div></div>'}
       <div class="footer-contact">
         ${footer.address ? `<p>${rich(footer.address)}</p>` : ''}
-        ${social.length ? `<div class="footer-social">${social.map(s => `<a class="social"${linkAttrs(s.href, c, 'social')} data-track-label="${esc(s.label)}" aria-label="${esc(s.label)}">${icon(s.icon)}</a>`).join('')}</div>` : ''}
+        ${social.length ? `<div class="footer-social">${social.map(s => `<a class="social"${linkAttrs(s.href, c, 'social')} aria-label="${esc(s.label)}">${icon(s.icon)}</a>`).join('')}</div>` : ''}
       </div>
     </div>
     <div class="container footer-bottom">
@@ -505,8 +520,8 @@ ${body}
     <button class="lb-nav lb-next" type="button" aria-label="الصورة التالية">‹</button>
   </div>
 
-  <script src="/assets/js/main.js${v}" defer></script>
-  ${config.track ? `<script src="/assets/js/track.js${v}" defer></script>` : ''}
+  <script src="${assetUrl('js/main.js')}" defer></script>
+  ${config.track ? `<script src="${assetUrl('js/track.js')}" defer></script>` : ''}
 </body>
 </html>
 `;

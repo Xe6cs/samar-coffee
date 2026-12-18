@@ -1,281 +1,310 @@
-/* تتبع الزوار — تخزين الأحداث وتجميعها.
-   لا يُخزَّن عنوان IP ولا أي بيانات شخصية: فقط معرّف عشوائي للمتصفح، ونوع الجهاز، والمصدر، والأقسام والنقرات. */
+/* Public activity counters. Each new row represents one event, with an
+   event-only id for deduplication and an hourly timestamp in both modes. */
 'use strict';
 
-const fs = require('fs');
-const fsp = fs.promises;
-const path = require('path');
+const fs = require('node:fs/promises');
+const path = require('node:path');
 
-const TZ_OFFSET_MS = 3 * 3600 * 1000; // بغداد UTC+3 (بدون توقيت صيفي)
-const DAY = 86400000;
-const MAX_LINE = 2000;
+const TIME_ZONE = 'Asia/Baghdad';
+const HOUR = 3600000;
+const DAY = 24 * HOUR;
+const BAGHDAD_OFFSET = 3 * HOUR; // Baghdad has used UTC+3 year-round since 2007.
+const local = ts => new Date(ts + BAGHDAD_OFFSET);
+const dayKey = ts => local(ts).toISOString().slice(0, 10);
+const hourStart = ts => Math.floor(ts / HOUR) * HOUR;
+const dayStart = ts => Math.floor((ts + BAGHDAD_OFFSET) / DAY) * DAY - BAGHDAD_OFFSET;
+const RANGES = new Map([['today', 1], ['7d', 7], ['30d', 30], ['90d', 90]]);
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const DAY_FILE = /^\d{4}-\d{2}-\d{2}\.ndjson$/;
+const BOT = /bot|crawl|spider|slurp|facebookexternalhit|embedly|preview|headless|lighthouse|pingdom|monitor|curl|wget|python|node-fetch|axios|go-http|java\/|httpclient|whatsapp\//i;
 
-let DIR = null;
-function init(dir) { DIR = dir; fs.mkdirSync(DIR, { recursive: true }); }
-
-/* ---------- time helpers (Baghdad) ---------- */
-function local(ts) { return new Date(ts + TZ_OFFSET_MS); }
-function dayKey(ts) { return local(ts).toISOString().slice(0, 10); }
-function hourOf(ts) { return local(ts).getUTCHours(); }
-function weekdayOf(ts) { return local(ts).getUTCDay(); } // 0 = الأحد
-function dayStart(key) { return Date.parse(key + 'T00:00:00Z') - TZ_OFFSET_MS; }
-
-/* ---------- user agent ---------- */
-const BOT_RE = /bot|crawl|spider|slurp|facebookexternalhit|embedly|preview|headless|lighthouse|pingdom|monitor|curl|wget|python|node-fetch|axios|go-http|java\/|httpclient|whatsapp\/|telegrambot/i;
-function parseUA(ua) {
-  ua = String(ua || '');
-  let device = 'desktop';
-  if (/iPad|Tablet|PlayBook|Silk|Kindle/i.test(ua) || (/Android/i.test(ua) && !/Mobile/i.test(ua))) device = 'tablet';
-  else if (/Mobi|iPhone|iPod|Android|Windows Phone/i.test(ua)) device = 'mobile';
-  let os = 'أخرى';
-  if (/iPhone|iPad|iPod/i.test(ua)) os = 'iOS';
-  else if (/Android/i.test(ua)) os = 'Android';
-  else if (/Windows/i.test(ua)) os = 'Windows';
-  else if (/Mac OS X|Macintosh/i.test(ua)) os = 'macOS';
-  else if (/CrOS/i.test(ua)) os = 'ChromeOS';
-  else if (/Linux/i.test(ua)) os = 'Linux';
-  let br = 'أخرى';
-  if (/Instagram/i.test(ua)) br = 'متصفح إنستغرام';
-  else if (/FBAN|FBAV|FB_IAB/i.test(ua)) br = 'متصفح فيسبوك';
-  else if (/Snapchat/i.test(ua)) br = 'متصفح سناب شات';
-  else if (/musical_ly|BytedanceWebview|TikTok/i.test(ua)) br = 'متصفح تيك توك';
-  else if (/Edg\//i.test(ua)) br = 'Edge';
-  else if (/OPR\/|Opera/i.test(ua)) br = 'Opera';
-  else if (/SamsungBrowser/i.test(ua)) br = 'Samsung Internet';
-  else if (/Firefox|FxiOS/i.test(ua)) br = 'Firefox';
-  else if (/Chrome|CriOS/i.test(ua)) br = 'Chrome';
-  else if (/Safari/i.test(ua)) br = 'Safari';
-  return { device, os, br };
-}
-
-/* ---------- source classification ---------- */
+const SOURCES = {
+  direct: 'مباشر', qr: 'رمز QR', instagram: 'إنستغرام', google: 'Google',
+  facebook: 'فيسبوك', whatsapp: 'واتساب', tiktok: 'تيك توك', snapchat: 'سناب شات',
+  x: 'X', telegram: 'تيليغرام', bing: 'Bing', yahoo: 'Yahoo', duckduckgo: 'DuckDuckGo', other: 'إحالة أخرى'
+};
+const DEVICES = { desktop: 'كمبيوتر', mobile: 'جوال', tablet: 'تابلت' };
+const ACTIONS = {
+  maps: 'الاتجاهات والخرائط', instagram: 'إنستغرام', whatsapp: 'واتساب', phone: 'اتصال هاتفي',
+  email: 'بريد إلكتروني', social: 'أيقونات التواصل', 'menu-tab': 'تبويبات المنيو',
+  gallery: 'فتح صورة في المعرض', cta: 'أزرار الصفحة', nav: 'روابط التنقل', external: 'روابط خارجية أخرى'
+};
+const SECTIONS = new Set(['hero', 'story', 'signatures', 'menu', 'craft', 'voices', 'gallery', 'visit']);
+const CONTACT = new Set(['instagram', 'whatsapp', 'phone', 'email', 'social']);
+const UTM_ALIASES = new Map(Object.entries({
+  ig: 'instagram', insta: 'instagram', fb: 'facebook', wa: 'whatsapp', snap: 'snapchat',
+  twitter: 'x', 'qr-code': 'qr', qrcode: 'qr', menu: 'qr'
+}));
 const SOURCE_HOSTS = [
-  [/(^|\.)instagram\.com$|(^|\.)ig\.me$/, 'إنستغرام'],
-  [/(^|\.)google\.[a-z.]+$/, 'Google'],
-  [/(^|\.)facebook\.com$|(^|\.)fb\.me$|(^|\.)fb\.com$/, 'فيسبوك'],
-  [/(^|\.)whatsapp\.com$|(^|\.)wa\.me$/, 'واتساب'],
-  [/(^|\.)tiktok\.com$/, 'تيك توك'],
-  [/(^|\.)snapchat\.com$/, 'سناب شات'],
-  [/(^|\.)t\.co$|(^|\.)x\.com$|(^|\.)twitter\.com$/, 'X'],
-  [/(^|\.)t\.me$|(^|\.)telegram\.(org|me)$/, 'تيليغرام'],
-  [/(^|\.)bing\.com$/, 'Bing'],
-  [/(^|\.)yahoo\.com$/, 'Yahoo'],
-  [/(^|\.)duckduckgo\.com$/, 'DuckDuckGo']
+  [/(^|\.)instagram\.com$|(^|\.)ig\.me$/, 'instagram'],
+  [/(^|\.)google\.[a-z.]+$/, 'google'],
+  [/(^|\.)(facebook\.com|fb\.me|fb\.com)$/, 'facebook'],
+  [/(^|\.)(whatsapp\.com|wa\.me)$/, 'whatsapp'],
+  [/(^|\.)tiktok\.com$/, 'tiktok'],
+  [/(^|\.)snapchat\.com$/, 'snapchat'],
+  [/(^|\.)(t\.co|x\.com|twitter\.com)$/, 'x'],
+  [/(^|\.)(t\.me|telegram\.(org|me))$/, 'telegram'],
+  [/(^|\.)bing\.com$/, 'bing'],
+  [/(^|\.)yahoo\.com$/, 'yahoo'],
+  [/(^|\.)duckduckgo\.com$/, 'duckduckgo']
 ];
-const UTM_ALIASES = {
-  ig: 'إنستغرام', instagram: 'إنستغرام', insta: 'إنستغرام', fb: 'فيسبوك', facebook: 'فيسبوك',
-  wa: 'واتساب', whatsapp: 'واتساب', tiktok: 'تيك توك', snap: 'سناب شات', snapchat: 'سناب شات',
-  google: 'Google', qr: 'رمز QR', 'qr-code': 'رمز QR', qrcode: 'رمز QR', menu: 'رمز QR'
-};
-function classifySource(e) {
-  if (e.us) { const k = String(e.us).toLowerCase(); return UTM_ALIASES[k] || e.us; }
-  if (e.rf) {
-    for (const [re, name] of SOURCE_HOSTS) if (re.test(e.rf)) return name;
-    return e.rf;
+const APP_SOURCES = [
+  [/Instagram/i, 'instagram'], [/FBAN|FBAV|FB_IAB|متصفح فيسبوك/i, 'facebook'],
+  [/Snapchat|متصفح سناب شات/i, 'snapchat'], [/musical_ly|BytedanceWebview|TikTok|متصفح تيك توك/i, 'tiktok'],
+  [/متصفح إنستغرام/, 'instagram']
+];
+
+function sourceOf(utm, host, ua) {
+  if (typeof utm === 'string') {
+    const key = utm.trim().toLowerCase();
+    if (Object.hasOwn(SOURCES, key)) return key;
+    if (UTM_ALIASES.has(key)) return UTM_ALIASES.get(key);
   }
-  if (e.br === 'متصفح إنستغرام') return 'إنستغرام';
-  if (e.br === 'متصفح فيسبوك') return 'فيسبوك';
-  if (e.br === 'متصفح سناب شات') return 'سناب شات';
-  if (e.br === 'متصفح تيك توك') return 'تيك توك';
-  return 'مباشر';
-}
-
-/* ---------- ingest ---------- */
-const TYPES = new Set(['pageview', 'section', 'click', 'ping', 'leave']);
-const str = (v, n) => (typeof v === 'string' ? v.slice(0, n) : undefined);
-const num = (v, max) => { const n = Number(v); return isFinite(n) && n >= 0 ? Math.min(Math.round(n), max) : undefined; };
-const idOk = v => typeof v === 'string' && /^[a-z0-9]{8,40}$/i.test(v);
-
-let queue = Promise.resolve();
-function append(key, line) {
-  queue = queue.then(() => fsp.appendFile(path.join(DIR, key + '.ndjson'), line + '\n')).catch(err => console.error('analytics write failed:', err.message));
-  return queue;
-}
-
-function ingest(raw, ua) {
-  if (BOT_RE.test(ua || '')) return false;
-  let d;
-  try { d = JSON.parse(raw); } catch (e) { return false; }
-  if (!d || !TYPES.has(d.t) || !idOk(d.v) || !idOk(d.s)) return false;
-  const ts = Date.now();
-  const u = parseUA(ua);
-  const e = { ts, t: d.t, v: d.v, s: d.s, dv: u.device, os: u.os, br: u.br };
-  if (d.t === 'pageview') {
-    e.p = str(d.p, 200) || '/';
-    if (typeof d.r === 'string' && d.r) {
-      try { e.rf = new URL(d.r).hostname.replace(/^www\./, '').slice(0, 100); } catch (err) { /* ignore */ }
-    }
-    if (d.u && typeof d.u === 'object') {
-      e.us = str(d.u.source, 60); e.um = str(d.u.medium, 60); e.uc = str(d.u.campaign, 80);
-    }
-    e.l = str(d.l, 20); e.z = str(d.z, 50);
-    e.w = num(d.w, 10000); e.h = num(d.h, 10000);
-    if (d.n === 1) e.nv = 1;
-  } else if (d.t === 'section') {
-    e.sec = str(d.sec, 40);
-    if (!e.sec) return false;
-  } else if (d.t === 'click') {
-    e.a = str(d.a, 40); e.lb = str(d.lb, 120);
-    if (!e.a) return false;
-  } else {
-    e.d = num(d.d, 4 * 3600 * 1000); e.sc = num(d.sc, 100);
+  if (typeof host === 'string' && /^[a-z0-9.-]{1,253}$/i.test(host)) {
+    return SOURCE_HOSTS.find(([pattern]) => pattern.test(host.toLowerCase()))?.[1] || 'other';
   }
-  for (const k of Object.keys(e)) if (e[k] === undefined) delete e[k];
-  const line = JSON.stringify(e);
-  if (line.length > MAX_LINE) return false;
-  append(dayKey(ts), line);
-  return true;
+  return APP_SOURCES.find(([pattern]) => pattern.test(ua))?.[1] || 'direct';
 }
 
-/* ---------- read ---------- */
-async function readDay(key) {
-  try {
-    const txt = await fsp.readFile(path.join(DIR, key + '.ndjson'), 'utf8');
-    const out = [];
-    for (const line of txt.split('\n')) {
-      if (!line) continue;
-      try { out.push(JSON.parse(line)); } catch (e) { /* skip */ }
-    }
-    return out;
-  } catch (e) { return []; }
-}
-async function readDays(keys) {
-  const all = await Promise.all(keys.map(readDay));
-  return [].concat(...all).sort((a, b) => a.ts - b.ts);
-}
-function rangeKeys(days, endTs) {
-  const keys = [];
-  for (let i = days - 1; i >= 0; i--) keys.push(dayKey(endTs - i * DAY));
-  return keys;
+function deviceOf(ua) {
+  if (/iPad|Tablet|PlayBook|Silk|Kindle/i.test(ua) || (/Android/i.test(ua) && !/Mobile/i.test(ua))) return 'tablet';
+  return /Mobi|iPhone|iPod|Android|Windows Phone/i.test(ua) ? 'mobile' : 'desktop';
 }
 
-/* ---------- sessions ---------- */
-function buildSessions(events) {
-  const map = new Map();
-  for (const e of events) {
-    let s = map.get(e.s);
-    if (!s) {
-      s = { sid: e.s, vid: e.v, start: e.ts, end: e.ts, pv: 0, dur: 0, sc: 0, sections: new Set(), actions: [],
-        dv: e.dv, os: e.os, br: e.br, src: null, lang: '', tz: '', nv: false, w: 0 };
-      map.set(e.s, s);
-    }
-    s.end = Math.max(s.end, e.ts);
-    if (e.t === 'pageview') {
-      s.pv++;
-      if (!s.src) { s.src = classifySource(e); s.lang = e.l || ''; s.tz = e.z || ''; s.w = e.w || 0; }
-      if (e.nv) s.nv = true;
-    } else if (e.t === 'section') s.sections.add(e.sec);
-    else if (e.t === 'click') s.actions.push({ a: e.a, lb: e.lb || '', ts: e.ts });
-    else { if (e.d) s.dur = Math.max(s.dur, e.d); if (e.sc) s.sc = Math.max(s.sc, e.sc); }
+function project(event, hour) {
+  if (event.type === 'pageview') {
+    return {
+      hour, type: event.type,
+      source: typeof event.source === 'string' && Object.hasOwn(SOURCES, event.source) ? event.source : 'other',
+      device: typeof event.device === 'string' && Object.hasOwn(DEVICES, event.device) ? event.device : 'desktop'
+    };
   }
-  for (const s of map.values()) {
-    if (!s.src) s.src = classifySource({ br: s.br });
-    s.seconds = Math.min(7200, Math.round(Math.max(s.dur, s.end - s.start) / 1000));
+  if (typeof event.target !== 'string') return null;
+  if ((event.type === 'section' && SECTIONS.has(event.target)) ||
+      (event.type === 'click' && Object.hasOwn(ACTIONS, event.target))) {
+    return { hour, type: event.type, target: event.target };
   }
-  return [...map.values()].sort((a, b) => a.start - b.start);
+  return null;
 }
 
-function countBy(items, fn) {
-  const m = new Map();
-  for (const it of items) { const k = fn(it); if (k == null || k === '') continue; m.set(k, (m.get(k) || 0) + 1); }
-  return [...m.entries()].map(([label, value]) => ({ label, value })).sort((a, b) => b.value - a.value);
-}
-
-function kpis(sessions) {
-  const visitors = new Set(sessions.map(s => s.vid)).size;
-  const n = sessions.length;
-  const pageviews = sessions.reduce((a, s) => a + s.pv, 0);
-  const avgSeconds = n ? Math.round(sessions.reduce((a, s) => a + s.seconds, 0) / n) : 0;
-  const has = a => sessions.filter(s => s.actions.some(x => x.a === a)).length;
-  const contact = sessions.filter(s => s.actions.some(x => ['instagram', 'whatsapp', 'phone', 'email', 'social'].includes(x.a))).length;
-  const engaged = sessions.filter(s => s.seconds >= 10 || s.sections.size >= 3).length;
-  const newVisitors = new Set(sessions.filter(s => s.nv).map(s => s.vid)).size;
-  return { visitors, sessions: n, pageviews, avgSeconds, maps: has('maps'), contact,
-    engagedRate: n ? Math.round(engaged / n * 100) : 0, newVisitors, returning: Math.max(0, visitors - newVisitors) };
-}
-
-const ACTION_NAMES = {
-  maps: 'فتح خرائط Google (الاتجاهات)', instagram: 'فتح إنستغرام', whatsapp: 'فتح واتساب', phone: 'اتصال هاتفي',
-  email: 'إرسال بريد', social: 'أيقونات التواصل', 'menu-tab': 'تصفح تبويب في المنيو', gallery: 'فتح صورة في المعرض',
-  cta: 'زر في الصفحة', nav: 'رابط في القائمة', external: 'رابط خارجي'
-};
-
-async function aggregate(range, sectionOrder) {
-  const now = Date.now();
-  const days = { today: 1, '7d': 7, '30d': 30, '90d': 90 }[range] || 7;
-  const keys = rangeKeys(days, now);
-  const prevKeys = rangeKeys(days, now - days * DAY);
-  const [events, prevEvents] = await Promise.all([readDays(keys), readDays(prevKeys)]);
-  const sessions = buildSessions(events);
-  const prevSessions = buildSessions(prevEvents);
-
-  // time series
-  let buckets;
-  if (days === 1) {
-    const curHour = hourOf(now);
-    buckets = Array.from({ length: curHour + 1 }, (_, h) => ({ key: String(h), label: String(h).padStart(2, '0') + ':00', visitors: new Set(), sessions: 0, pageviews: 0 }));
-    for (const s of sessions) { const b = buckets[hourOf(s.start)]; if (b) { b.visitors.add(s.vid); b.sessions++; b.pageviews += s.pv; } }
-  } else {
-    const idx = new Map(keys.map((k, i) => [k, i]));
-    buckets = keys.map(k => ({ key: k, label: k, visitors: new Set(), sessions: 0, pageviews: 0 }));
-    for (const s of sessions) { const b = buckets[idx.get(dayKey(s.start))]; if (b) { b.visitors.add(s.vid); b.sessions++; b.pageviews += s.pv; } }
+function fromFile(row) {
+  if (!row || typeof row !== 'object') return null;
+  if (typeof row.id === 'string' && UUID.test(row.id) && Number.isSafeInteger(row.hour)) {
+    const result = project(row, hourStart(row.hour));
+    return result && { id: row.id.toLowerCase(), ...result };
   }
-  const series = buckets.map(b => ({ key: b.key, label: b.label, visitors: b.visitors.size, sessions: b.sessions, pageviews: b.pageviews }));
+  // File mode projects old rows in place. Session IDs, free text, old
+  // browser attributes, timings and scroll events never leave this reader.
+  if (!Number.isSafeInteger(row.ts)) return null;
+  return project({
+    type: row.t, target: row.t === 'section' ? row.sec : row.a,
+    device: row.dv, source: sourceOf(row.us, row.rf, row.br || '')
+  }, hourStart(row.ts));
+}
 
-  const hours = Array.from({ length: 24 }, (_, h) => ({ label: String(h), value: 0 }));
-  const weekdays = Array.from({ length: 7 }, (_, d) => ({ label: String(d), value: 0 }));
-  for (const s of sessions) { hours[hourOf(s.start)].value++; weekdays[weekdayOf(s.start)].value++; }
-
-  const n = sessions.length || 1;
-  const order = (sectionOrder || []).filter(id => id !== 'marquee');
-  const sections = order.map(id => ({ id, value: sessions.filter(s => s.sections.has(id)).length }))
-    .map(x => ({ id: x.id, value: x.value, pct: Math.round(x.value / n * 100) }));
-
-  const allActions = [].concat(...sessions.map(s => s.actions));
-  const actions = countBy(allActions, a => a.a).map(x => ({ id: x.label, label: ACTION_NAMES[x.label] || x.label, value: x.value }));
-  const labelsOf = a => countBy(allActions.filter(x => x.a === a), x => x.lb).slice(0, 12);
-
-  const active = buildSessions(await readDay(dayKey(now))).filter(s => now - s.end < 5 * 60 * 1000);
-
-  const recent = sessions.slice(-60).reverse().map(s => ({
-    start: s.start, seconds: s.seconds, pv: s.pv, src: s.src, dv: s.dv, os: s.os, br: s.br, lang: s.lang,
-    nv: s.nv, sections: [...s.sections], actions: s.actions.map(a => ({ a: a.a, lb: a.lb }))
-  }));
-
+function databaseStore(db) {
   return {
-    range, days, generatedAt: now, timeZone: 'Asia/Baghdad',
-    kpis: kpis(sessions), prev: kpis(prevSessions),
-    series, hours, weekdays, sections,
-    sources: countBy(sessions, s => s.src).slice(0, 10),
-    devices: countBy(sessions, s => s.dv),
-    browsers: countBy(sessions, s => s.br).slice(0, 8),
-    os: countBy(sessions, s => s.os).slice(0, 8),
-    languages: countBy(sessions, s => (s.lang || '').split('-')[0] || null).slice(0, 6),
-    actions,
-    menuTabs: labelsOf('menu-tab'),
-    galleryTop: labelsOf('gallery'),
-    ctas: labelsOf('cta'),
-    active: { count: active.length, visitors: active.map(s => ({ dv: s.dv, src: s.src, last: [...s.sections].pop() || 'hero', since: s.start })) },
-    recent
+    async write(event) {
+      await db.query(
+        `insert into analytics_events (event_id, hour_start, event_type, source, device, target)
+         values ($1, $2, $3, $4, $5, $6) on conflict do nothing`,
+        [event.id, new Date(event.hour), event.type, event.source ?? null, event.device ?? null, event.target ?? null]
+      );
+    },
+    async read(from, to) {
+      const { rows } = await db.query(
+        `select date_trunc('hour', hour_start, 'Asia/Baghdad') as bucket,
+                event_type as type, source, device, target, count(*) as total
+           from analytics_events
+          where hour_start >= $1 and hour_start <= $2
+          group by 1, 2, 3, 4, 5`,
+        [new Date(from), new Date(to)]
+      );
+      return rows.map(row => ({
+        hour: row.bucket.getTime(), type: row.type, source: row.source,
+        device: row.device, target: row.target, total: Number(row.total)
+      }));
+    },
+    async clear() { await db.query('delete from analytics_events'); }
   };
 }
 
-async function exportCsv(range) {
-  const days = { today: 1, '7d': 7, '30d': 30, '90d': 90 }[range] || 30;
-  const sessions = buildSessions(await readDays(rangeKeys(days, Date.now())));
-  const q = v => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
-  const rows = [['وقت البدء (بغداد)', 'المدة (ثانية)', 'مشاهدات', 'المصدر', 'الجهاز', 'النظام', 'المتصفح', 'اللغة', 'زائر جديد', 'الأقسام', 'النقرات'].map(q).join(',')];
-  for (const s of sessions) {
-    rows.push([local(s.start).toISOString().replace('T', ' ').slice(0, 19), s.seconds, s.pv, s.src, s.dv, s.os, s.br, s.lang,
-      s.nv ? 'نعم' : 'لا', [...s.sections].join(' | '), s.actions.map(a => a.a + (a.lb ? ':' + a.lb : '')).join(' | ')].map(q).join(','));
+function fileStore(dir) {
+  let queue = Promise.resolve();
+  let knownIds;
+
+  function serialize(work) {
+    const result = queue.then(work);
+    queue = result.catch(() => {});
+    return result;
   }
-  return '﻿' + rows.join('\r\n');
+
+  async function files() {
+    try { return (await fs.readdir(dir, { withFileTypes: true })).filter(f => f.isFile() && DAY_FILE.test(f.name)).map(f => f.name); }
+    catch (err) { if (err.code === 'ENOENT') return []; throw err; }
+  }
+
+  async function readFile(name) {
+    let text;
+    try { text = await fs.readFile(path.join(dir, name), 'utf8'); }
+    catch (err) {
+      if (err.code === 'ENOENT' || err.code === 'ENOTDIR') {
+        // A missing day file is normal. A broken storage path must surface.
+        const probe = await fs.stat(dir).catch(() => null);
+        if (probe && !probe.isDirectory()) throw err;
+        if (err.code === 'ENOTDIR' && probe) throw err;
+        return [];
+      }
+      throw err;
+    }
+    const events = [];
+    for (const line of text.split('\n')) {
+      if (!line.trim()) continue;
+      let row;
+      try { row = JSON.parse(line); } catch (_) { continue; }
+      const event = fromFile(row);
+      if (event) events.push(event);
+    }
+    return events;
+  }
+
+  return {
+    write(event) {
+      return serialize(async () => {
+        if (!knownIds) {
+          const ids = new Set();
+          for (const name of await files()) {
+            for (const row of await readFile(name)) if (row.id) ids.add(row.id);
+          }
+          knownIds = ids;
+        }
+        if (knownIds.has(event.id)) return;
+        await fs.mkdir(dir, { recursive: true });
+        try {
+          // A leading separator also isolates a partial final line from a failed write.
+          await fs.appendFile(path.join(dir, dayKey(event.hour) + '.ndjson'), '\n' + JSON.stringify(event) + '\n');
+        } catch (err) {
+          knownIds = undefined; // The write outcome may be unknown; recheck disk on retry.
+          throw err;
+        }
+        knownIds.add(event.id);
+      });
+    },
+    read(from, to) {
+      return serialize(async () => {
+        const groups = new Map();
+        const seen = new Set();
+        for (let ts = from; ts <= to; ts += DAY) {
+          for (const row of await readFile(dayKey(ts) + '.ndjson')) {
+            if (row.hour < from || row.hour > to || (row.id && seen.has(row.id))) continue;
+            if (row.id) seen.add(row.id);
+            const key = JSON.stringify([row.hour, row.type, row.source, row.device, row.target]);
+            const existing = groups.get(key);
+            if (existing) existing.total++;
+            else {
+              const { id, ...bucket } = row;
+              groups.set(key, { ...bucket, total: 1 });
+            }
+          }
+        }
+        return [...groups.values()];
+      });
+    },
+    clear() {
+      return serialize(async () => {
+        knownIds = undefined;
+        for (const name of await files()) await fs.unlink(path.join(dir, name));
+      });
+    }
+  };
 }
 
-async function clearAll() {
-  await queue;
-  const files = await fsp.readdir(DIR);
-  await Promise.all(files.filter(f => f.endsWith('.ndjson')).map(f => fsp.unlink(path.join(DIR, f))));
+const counters = () => ({ pageviews: 0, sections: 0, clicks: 0, maps: 0, contact: 0 });
+
+function tally(counts, row) {
+  if (row.type === 'pageview') counts.pageviews += row.total;
+  if (row.type === 'section') counts.sections += row.total;
+  if (row.type === 'click') {
+    counts.clicks += row.total;
+    if (row.target === 'maps') counts.maps += row.total;
+    if (CONTACT.has(row.target)) counts.contact += row.total;
+  }
 }
 
-module.exports = { init, ingest, aggregate, exportCsv, clearAll, dayStart };
+function add(map, key, count) { map.set(key, (map.get(key) || 0) + count); }
+function breakdown(map, labels) {
+  return [...map].map(([id, value]) => ({ id, label: labels ? labels[id] : id, value }))
+    .sort((a, b) => b.value - a.value || a.id.localeCompare(b.id));
+}
+
+function createAnalytics({ db, dir }) {
+  const store = db ? databaseStore(db) : fileStore(dir);
+
+  async function ingest(payload, ua) {
+    if (BOT.test(ua || '')) return true;
+    if (!payload || typeof payload.id !== 'string' || !UUID.test(payload.id)) return false;
+    const event = project({
+      type: payload.type, target: payload.target,
+      source: sourceOf(payload.utm, payload.referrerHost, ua || ''), device: deviceOf(ua || '')
+    }, hourStart(Date.now()));
+    if (!event) return false;
+    await store.write({ id: payload.id.toLowerCase(), ...event });
+    return true;
+  }
+
+  async function aggregate(requestedRange) {
+    const now = Date.now();
+    const range = RANGES.has(requestedRange) ? requestedRange : '7d';
+    const days = RANGES.get(range);
+    const start = dayStart(now) - (days - 1) * DAY;
+    const previousStart = start - days * DAY;
+    const period = { start, end: now, previousStart, previousEnd: start };
+    const daily = new Map(Array.from({ length: days }, (_, i) => {
+      const key = dayKey(start + i * DAY);
+      return [key, { key, ...counters() }];
+    }));
+    const hourly = Array.from({ length: 24 }, counters);
+    const weekdays = Array(7).fill(0);
+    const kpis = counters(), prev = counters();
+    const sources = new Map(), devices = new Map(), sections = new Map(), actions = new Map();
+
+    for (const row of await store.read(previousStart, now)) {
+      if (row.hour < start) {
+        tally(prev, row);
+        continue;
+      }
+      tally(kpis, row);
+      tally(daily.get(dayKey(row.hour)), row);
+      const when = local(row.hour);
+      tally(hourly[when.getUTCHours()], row);
+      if (row.type === 'pageview') {
+        weekdays[when.getUTCDay()] += row.total;
+        add(sources, row.source, row.total);
+        add(devices, row.device, row.total);
+      } else if (row.type === 'section') add(sections, row.target, row.total);
+      else add(actions, row.target, row.total);
+    }
+    const dayBuckets = [...daily.values()];
+    const series = range === 'today'
+      ? hourly.slice(0, local(now).getUTCHours() + 1).map((row, hour) => ({ key: String(hour).padStart(2, '0') + ':00', ...row }))
+      : dayBuckets;
+
+    return {
+      range, period, timeZone: TIME_ZONE, generatedAt: now, kpis, prev, daily: dayBuckets, series,
+      hours: hourly.map(row => row.pageviews), weekdays,
+      sources: breakdown(sources, SOURCES), devices: breakdown(devices, DEVICES),
+      sections: breakdown(sections), actions: breakdown(actions, ACTIONS)
+    };
+  }
+
+  async function exportCsv(range) {
+    const report = await aggregate(RANGES.has(range) ? range : '30d');
+    const rows = [['التاريخ (بغداد)', 'مشاهدات الصفحة', 'الوصول إلى الأقسام', 'النقرات', 'نقرات الاتجاهات', 'نقرات التواصل']];
+    for (const day of report.daily) rows.push([day.key, day.pageviews, day.sections, day.clicks, day.maps, day.contact]);
+    return '\uFEFF' + rows.map(row => row.join(',')).join('\r\n');
+  }
+
+  return { ingest, aggregate, exportCsv, clearAll: store.clear };
+}
+
+module.exports = { createAnalytics };

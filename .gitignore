@@ -1,14 +1,30 @@
 # Dependencies
 node_modules/
 
+# Generated Netlify role build outputs
+/dist/
+/netlify/functions-runtime/
+/review-v2/
+/review-v3/
+/samar-functions-*-review.zip
+
+# Local environment (never commit credentials)
+.env
+.env.*
+
+# Local database export backups (runtime data)
+data/backups/
+
 # Secrets & runtime data (do not publish)
 data/settings.json
 data/ADMIN-LINK.txt
+data/site-status.json
 data/analytics/
 data/backups/
 
-# Uploaded media
+# Uploaded media (active and trash bytes are runtime data)
 public/uploads/
+data/media-trash/
 
 # Editor / tool config
 .claude/
