@@ -387,7 +387,7 @@
       HREF('button.href', 'الزر يذهب إلى'),
       GROUP('الصور', 'الشكل الأجمل: 8 صور، منها صورتان «طويلة» وصورتان «عريضة».'),
       LIST('items', '', [IMG('image', 'الصورة'), T('alt', 'وصف الصورة'), SEL('size', 'الحجم في الشبكة', [['normal', 'عادي'], ['tall', 'طويل (صفّان)'], ['wide', 'عريض (عمودان)']])], {
-        itemTitle: function (it) { return it.alt || 'صورة'; }, thumbOf: 'image', newItem: { image: '', alt: '', size: 'normal' }, addLabel: 'إضافة صورة', openUpTo: 0
+        itemTitle: function (it) { return it.alt || 'صورة'; }, thumbOf: 'image', newItem: { image: '', alt: '', size: 'normal' }, addLabel: 'إضافة صورة', gallery: true, openUpTo: 0
       })
     ]) },
 
@@ -1335,6 +1335,84 @@
     return fieldWrap({ label: f.label, hint: f.hint }, box);
   }
 
+  // Remove gallery placements only. The same asset can appear more than once.
+  function galleryOriginals(items) {
+    var entries = [];
+    items.forEach(function (item, index) {
+      if (item && /^\/assets\/img\/[A-Za-z0-9][A-Za-z0-9._-]*$/.test(item.image)) {
+        entries.push({ item: item, index: index, image: item.image });
+      }
+    });
+    return entries;
+  }
+
+  function removeGalleryPhotos(items, entries) {
+    if (!canWrite() || !entries.length) return;
+    var message = entries.length === 1
+      ? 'حذف «' + (entries[0].item.alt || 'الصورة رقم ' + NF.format(entries[0].index + 1)) + '» من المعرض؟'
+      : 'هل تريد حذف الصور المحددة من المعرض؟ عددها ' + NF.format(entries.length) + '.';
+    message += ' ستبقى الملفات في المكتبة ولن تتأثر الأقسام الأخرى أو النسخ السابقة.';
+    message += DB_MODE ? ' يظهر التغيير للزوار بعد النشر.' : ' يظهر التغيير للزوار بعد الحفظ.';
+    return confirmDialog('حذف من معرض الصور', message, 'حذف من المعرض', true).then(function (ok) {
+      if (!ok || !canWrite()) return;
+      if (!state.draft || !state.draft.gallery || state.draft.gallery.items !== items ||
+          entries.some(function (e) { return items[e.index] !== e.item || e.item.image !== e.image; })) {
+        toast('تغيّر المعرض. راجع الصور وحدّدها من جديد.', 'error');
+        return;
+      }
+      entries.slice().sort(function (a, b) { return b.index - a.index; }).forEach(function (e) {
+        items.splice(e.index, 1);
+      });
+      change();
+      renderPage(true);
+      toast(entries.length === 1 ? 'حُذفت الصورة من المعرض' : 'حُذفت الصور المحددة من المعرض');
+    });
+  }
+
+  function galleryRemovalButton() {
+    return h('button', { type: 'button', class: 'btn btn-sm btn-danger gallery-remove',
+      html: svg('trash') + ' حذف الصور الأصلية من المعرض', onclick: function () {
+        if (!canWrite()) return;
+        var items = state.draft && state.draft.gallery && state.draft.gallery.items;
+        var entries = Array.isArray(items) ? galleryOriginals(items) : [];
+        if (!entries.length) return toast('لا توجد صور أصلية في المعرض.');
+        var grid = h('div', { class: 'gallery-picker' });
+        var all = h('input', { type: 'checkbox', onchange: function () {
+          boxes.forEach(function (box) { box.checked = all.checked; });
+          refresh();
+        } });
+        var count = h('span', { role: 'status' });
+        var boxes = entries.map(function (entry) {
+          var box = h('input', { type: 'checkbox', onchange: refresh });
+          grid.appendChild(h('label', { class: 'gallery-choice' },
+            h('img', { src: previewFor(entry.image), alt: '', loading: 'lazy' }),
+            h('span', {}, box, NF.format(entry.index + 1) + ' · ' + (entry.item.alt || 'صورة'))));
+          return box;
+        });
+        function selected() { return entries.filter(function (_, i) { return boxes[i].checked; }); }
+        function refresh() {
+          var n = selected().length;
+          all.checked = n === entries.length;
+          all.indeterminate = n > 0 && !all.checked;
+          count.textContent = 'المحدد ' + NF.format(n) + ' من ' + NF.format(entries.length);
+          remove.disabled = n === 0;
+        }
+        var remove = h('button', { type: 'button', class: 'btn btn-danger', text: 'حذف المحدد', onclick: function () {
+          var chosen = selected();
+          if (!chosen.length) return;
+          dialog.close();
+          removeGalleryPhotos(items, chosen);
+        } });
+        var cancel = h('button', { type: 'button', class: 'btn', text: 'إلغاء', onclick: function () { dialog.close(); } });
+        refresh();
+        var dialog = modal('حذف الصور الأصلية من المعرض', [
+          h('p', { class: 'group-hint', text: 'اختر صورة واحدة أو أكثر. تبقى الملفات في المكتبة، ولا يشمل التحديد الصور التي رفعتها.' }),
+          h('div', { class: 'gallery-select' }, h('label', {}, all, 'تحديد الكل'), count),
+          grid
+        ], [cancel, remove]);
+      } });
+  }
+
   var EXPANDED = new WeakMap();
   function renderList(f, obj) {
     var arr = getIn(obj, f.key);
@@ -1342,6 +1420,7 @@
     var box = h('div', { class: 'list' });
     function draw(openItem) {
       box.innerHTML = '';
+      if (f.gallery && canWrite()) box.appendChild(galleryRemovalButton());
       arr.forEach(function (item, i) {
         if (item === openItem) EXPANDED.set(item, true);
         var expanded = EXPANDED.has(item) ? EXPANDED.get(item) : arr.length <= (f.openUpTo == null ? 2 : f.openUpTo);
@@ -1369,7 +1448,8 @@
           h('button', { class: 'icon-btn', type: 'button', title: 'لأعلى', 'aria-label': 'تحريك لأعلى', html: svg('up'), disabled: i === 0, onclick: function () { moveItem(arr, i, -1); draw(); change(); } }),
           h('button', { class: 'icon-btn', type: 'button', title: 'لأسفل', 'aria-label': 'تحريك لأسفل', html: svg('down'), disabled: i === arr.length - 1, onclick: function () { moveItem(arr, i, 1); draw(); change(); } }),
           h('button', { class: 'icon-btn', type: 'button', title: 'تكرار', 'aria-label': 'تكرار', html: svg('copy'), disabled: f.max && arr.length >= f.max, onclick: function () { var c = clone(item); arr.splice(i + 1, 0, c); draw(c); change(); } }),
-          h('button', { class: 'icon-btn danger', type: 'button', title: 'حذف', 'aria-label': 'حذف', html: svg('trash'), onclick: function () {
+          h('button', { class: 'icon-btn danger', type: 'button', title: f.gallery ? 'حذف الصورة من المعرض' : 'حذف', 'aria-label': f.gallery ? 'حذف الصورة رقم ' + NF.format(i + 1) + ' من المعرض' : 'حذف', html: svg('trash'), onclick: function () {
+            if (f.gallery) return removeGalleryPhotos(arr, [{ item: item, index: i, image: item.image }]);
             confirmDialog('حذف العنصر', 'هل تريد حذف «' + titleEl.textContent + '»؟ يمكنك التراجع قبل الحفظ.', 'حذف', true).then(function (ok) { if (ok) { arr.splice(i, 1); draw(); change(); } });
           } }));
         var body = h('div', { class: 'li-body' });
@@ -1576,7 +1656,8 @@
       editor.appendChild(h('div', { class: 'callout' }, h('span', { html: svg('info') }), h('span', { text: 'دورك للقراءة والمعاينة فقط: يمكنك تصفح الصور لكن لا يمكنك الرفع أو الحذف أو الاستعادة.' })));
     }
     editor.appendChild(h('div', { class: 'card' }, h('h3', { text: 'كل الصور' }),
-      h('p', { class: 'group-hint', text: 'لاستخدام صورة: افتح القسم الذي تريده واضغط «اختيار / رفع صورة». الصور الأصلية والصور المستخدمة في المسودة المحفوظة أو أي إصدار محميّة من الحذف.' }), activeGrid));
+      h('p', { class: 'group-hint', text: 'لاستخدام صورة: افتح القسم الذي تريده واضغط «اختيار / رفع صورة». يمكنك إزالة الصور الأصلية من المعرض مع إبقاء ملفاتها في المكتبة. تبقى الصور المستخدمة في المسودة المحفوظة أو أي إصدار محميّة من الحذف.' }),
+      writable ? galleryRemovalButton() : null, activeGrid));
     editor.appendChild(trashCard);
     load();
   }
