@@ -111,7 +111,8 @@ async function main() {
     '20261214173402_samar_schema.sql': 'b32364c00736c2aa7348063403cf3469b8b53a9351bc06b3c0ecb535760ddcc7',
     '20261214173426_samar_runtime_access.sql': 'b46c97854ceb93017b2afaa18b4b2baaf63209dd750294408ca63221465e0f60',
     '20261214184614_samar_published_reader.sql': 'c8bf4750467749517b60d49ad2e99640c59c6b67b5af6c6c0e6afde16d732774',
-    '20261219175644_samar_security_mail.sql': '59f6d4812cfb083ea99b485207c0b1e90ec59c20b632e54cc0ecc684471f54f1'
+    '20261219175644_samar_security_mail.sql': '59f6d4812cfb083ea99b485207c0b1e90ec59c20b632e54cc0ecc684471f54f1',
+    '20261219181950_samar_mail_probe.sql': 'dbdd9e251138b788bab74dc751e39719591f64c64558730b4ae30f3d2f51a348'
   };
   const migrationFiles = (await fs.readdir(migrations)).filter(file => file.endsWith('.sql')).sort();
   assert.deepEqual(migrationFiles, Object.keys(expectedSql));
@@ -151,7 +152,7 @@ async function main() {
   }
   const ledger = await migration.query('select version from supabase_migrations.schema_migrations order by version');
   assert.deepEqual(ledger.rows.map(row => row.version), migrationFiles.map(file => file.split('_')[0]));
-  pass('all four migration IDs and SHA-256 digests match the hosted ledger');
+  pass('all five migration IDs and SHA-256 digests match the hosted ledger');
   await migration.query('begin');
   try {
     await migration.query("insert into storage.objects values ('samar-private','trash/fixture.png')");

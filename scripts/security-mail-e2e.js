@@ -101,7 +101,7 @@ async function run() {
   let quota=2, ackLost=true;
   const ctx=vm.createContext({
     Utilities:{getUuid:crypto.randomUUID,DigestAlgorithm:{SHA_256:'sha256'},computeDigest:(alg,k)=>Array.from(crypto.createHash(alg).update(k).digest())},
-    ScriptApp:{getProjectTriggers:()=>triggers,newTrigger:f=>({timeBased(){return this;},everyMinutes(n){assert.equal(n,5);return this;},create(){triggers.push({getHandlerFunction:()=>f});}})},
+    ScriptApp:{getProjectTriggers:()=>triggers,newTrigger:f=>({timeBased(){return this;},everyMinutes(n){assert.equal(n,1);return this;},create(){triggers.push({getHandlerFunction:()=>f});}})},
     LockService:{getScriptLock:()=>({waitLock(){},tryLock:()=>true, releaseLock(){}})},
     PropertiesService:{getScriptProperties:()=>({getProperty:k=>kv.get(k),setProperty:(k,v)=>kv.set(k,v),deleteProperty:k=>kv.delete(k)})},
     console:{log:x=>logs.push(x)},
