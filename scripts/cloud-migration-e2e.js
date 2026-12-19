@@ -112,7 +112,8 @@ async function main() {
     '20261214173426_samar_runtime_access.sql': 'b46c97854ceb93017b2afaa18b4b2baaf63209dd750294408ca63221465e0f60',
     '20261214184614_samar_published_reader.sql': 'c8bf4750467749517b60d49ad2e99640c59c6b67b5af6c6c0e6afde16d732774',
     '20261219175644_samar_security_mail.sql': '59f6d4812cfb083ea99b485207c0b1e90ec59c20b632e54cc0ecc684471f54f1',
-    '20261219181950_samar_mail_probe.sql': 'dbdd9e251138b788bab74dc751e39719591f64c64558730b4ae30f3d2f51a348'
+    '20261219181950_samar_mail_probe.sql': 'dbdd9e251138b788bab74dc751e39719591f64c64558730b4ae30f3d2f51a348',
+    '20261219224247_remove_samar_security_mail.sql': '919b0dedeeeb3f7667a490d4f3df3e42a6ecc388cadcb14fab3665d34a587cbc'
   };
   const migrationFiles = (await fs.readdir(migrations)).filter(file => file.endsWith('.sql')).sort();
   assert.deepEqual(migrationFiles, Object.keys(expectedSql));
@@ -152,7 +153,14 @@ async function main() {
   }
   const ledger = await migration.query('select version from supabase_migrations.schema_migrations order by version');
   assert.deepEqual(ledger.rows.map(row => row.version), migrationFiles.map(file => file.split('_')[0]));
-  pass('all five migration IDs and SHA-256 digests match the hosted ledger');
+  pass('all six migration IDs and SHA-256 digests match the hosted ledger');
+  const alerts = await migration.query(`select
+    to_regnamespace('samar_alerts') is null as removed,
+    to_regprocedure('public.samar_mail_status()') is null as probe_removed,
+    not exists (select from pg_trigger where tgname in
+      ('security_login','security_action','security_analytics_clear')) as triggers_removed`);
+  assert.deepEqual(alerts.rows, [{removed:true, probe_removed:true, triggers_removed:true}]);
+  pass('mail queue, probe and notification triggers removed');
   await migration.query('begin');
   try {
     await migration.query("insert into storage.objects values ('samar-private','trash/fixture.png')");

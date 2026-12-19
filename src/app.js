@@ -903,20 +903,12 @@ async function handle(req, res) {
     if (!results[0].ok) return json(res, 400, { code: 'bad_event' });
     return send(res, 204, '', 'text/plain; charset=utf-8', { 'Cache-Control': 'no-store' });
   }
-  if (p === '/api/auth/security-mail' && M === 'POST') {
-    if (!DB_MODE || SITE_ROLE !== 'admin' || DB_PROFILE !== 'cloud') return notFound(res);
-    const batch = await require('./security-mail').dispatch(req.headers.authorization, () => readJson(req, 2048));
-    return json(res, batch.status, batch.status === 200 ? { messages: batch.messages } : { ok: false });
-  }
   if (p === '/api/auth/login' && M === 'POST') {
     if (!DB_MODE) return json(res, 404, { error: 'تسجيل الدخول غير متاح في وضع الملفات' });
     try {
       const body = await readJson(req, 10000);
       return json(res, 200, await auth.login(body.email, body.password));
     } catch (e) {
-      if (DB_PROFILE === 'cloud' && SITE_ROLE === 'admin' && e.code === 'invalid_login' && e.status === 401) {
-        await require('./security-mail').recordFailure();
-      }
       if (db.isUnavailable(e) || (restrictedDb && !e.status)) throw e;
       return json(res, e.status || 401, { error: e.message, code: e.code || 'invalid_login' });
     }
