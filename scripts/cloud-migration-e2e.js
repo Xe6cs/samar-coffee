@@ -367,8 +367,11 @@ async function main() {
     assert.equal((await api('web', route, { method: route.endsWith('/login') ? 'POST' : 'GET' })).status, 404, route);
   }
   const adminHome = await fetch(`http://127.0.0.1:${ports.admin}/`, { redirect: 'manual' });
-  assert.equal(adminHome.status, 302);
-  assert.equal(adminHome.headers.get('location'), env.admin.SAMAR_PUBLIC_ORIGIN + '/');
+  assert.equal(adminHome.status, 200);
+  assert.equal(adminHome.headers.get('location'), null);
+  const homeHtml = await adminHome.text();
+  assert.equal(homeHtml, (await api('admin', '/admin/')).text);
+  assert.ok(homeHtml.includes(`class="sb-site" href="${env.admin.SAMAR_PUBLIC_ORIGIN}/"`));
   assert.equal((await api('admin', '/api/track', { method: 'POST' })).status, 404);
   const owner = await login('owner');
   const editor = await login('editor');

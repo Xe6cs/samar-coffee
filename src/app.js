@@ -327,6 +327,7 @@ async function serveAdminPage(res) {
   const boot = DB_MODE
     ? { mode: 'db', version: assetVersion }
     : { mode: 'file', key: settings.adminKey, open: adminOpen(), version: assetVersion };
+  html = html.replace('__PUBLIC_SITE__', () => (publicOrigin || '') + '/');
   html = html.replace('/*__BOOT__*/', 'window.ADMIN_BOOT=' + JSON.stringify(boot) + ';').replace(/__V__/g, assetVersion);
   send(res, 200, html, 'text/html; charset=utf-8', { 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Robots-Tag': 'noindex, nofollow' });
 }
@@ -739,7 +740,9 @@ async function handle(req, res) {
   const url = new URL(req.url, 'http://localhost');
   const p = decodeURIComponent(url.pathname);
   const M = req.method;
-  const publicPage = PUBLIC_PAGES.has(p) && (M === 'GET' || M === 'HEAD');
+  const readPage = M === 'GET' || M === 'HEAD';
+  const adminHome = SITE_ROLE === 'admin' && restrictedDb && p === '/' && readPage;
+  const publicPage = !adminHome && PUBLIC_PAGES.has(p) && readPage;
   if (SITE_ROLE === 'web' &&
       /^\/(?:admin(?:\/|$)|admin-static(?:\/|$)|api\/(?:admin|auth|media)(?:\/|$)|media\/preview(?:\/|$))/.test(p)) {
     return notFound(res);
@@ -908,7 +911,7 @@ async function handle(req, res) {
     if (rel === 'icons.js') return serveStatic(res, path.join(ROOT, 'src'), 'icons.js');
     return serveStatic(res, ADMIN, rel);
   }
-  if (p === '/admin' || p === '/admin/') {
+  if (adminHome || p === '/admin' || p === '/admin/') {
     if (DB_MODE || adminOpen()) return serveAdminPage(res);
     if (isLocal(req)) {
       res.writeHead(302, { Location: '/admin/' + settings.adminKey, 'Cache-Control': 'no-store' });

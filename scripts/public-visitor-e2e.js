@@ -110,6 +110,31 @@ async function main() {
     assert.equal(await response.text(), '');
     passed++;
   }
+  stage = 'up';
+  time += 61000;
+  const pagesFn = await import('../netlify/functions/admin-pages.mjs');
+  const redirectFn = await import('../netlify/functions/admin-public-redirect.mjs');
+  assert(pagesFn.config.path.includes('/') && !redirectFn.config.path.includes('/'));
+  const management = 'https://admin.fixture.invalid';
+  // The visitor function above already imported the web app in this process.
+  // Pass the fresh admin instance explicitly so the ESM cache cannot reuse it.
+  const adminRequest = (request, context) => handleNetlifyRequest(request, context, admin, { role: 'admin' });
+  const original = await adminRequest(new Request(management + '/admin/'), production);
+  const login = await original.text();
+  assert(login.includes('class="sb-site" href="' + visitor + '/"'));
+  assert(login.includes('window.ADMIN_BOOT={"mode":"db"') && !login.includes('track.js'));
+  for (const method of methods) {
+    const res = await adminRequest(new Request(management + '/?from=netlify', { method }), production);
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('location'), null);
+    assert.equal(res.headers.get('cache-control'), 'no-store');
+    assert.match(res.headers.get('x-robots-tag'), /noindex/);
+    assert.equal(await res.text(), method === 'HEAD' ? '' : login);
+    passed++;
+  }
+  const preview = await adminRequest(new Request(management), { deploy: { context: 'deploy-preview' } });
+  assert.equal(preview.status, 404);
+  passed++;
   console.log('SUMMARY ' + JSON.stringify({ passed, failed: 0 }));
 }
 
