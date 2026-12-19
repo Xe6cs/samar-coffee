@@ -215,6 +215,15 @@ svg { flex: none; }
 .dropzone { border: 2px dashed var(--line-strong); border-radius: 14px; padding: 18px; text-align: center; color: var(--ink-2); margin-bottom: 16px; transition: border-color .15s, background-color .15s; }
 .dropzone.over { border-color: var(--accent); background: var(--accent-50); }
 .dropzone p { margin: 6px 0 10px; font-size: .9rem; }
+.builtin-bar:not([hidden]), .builtin-bar label, .builtin-actions label { display: flex; align-items: center; gap: 8px; }
+.builtin-bar:not([hidden]) { flex-wrap: wrap; gap: 10px 16px; margin-bottom: 14px; padding: 10px 12px; border-radius: 10px; background: var(--accent-50); color: var(--navy); font-size: .9rem; }
+.builtin-bar [role=status] { font-size: .82rem; color: var(--ink-2); }
+.builtin-bar .btn { margin-inline-start: auto; }
+.builtin-bar label, .builtin-actions label { cursor: pointer; min-height: 32px; }
+.builtin-bar input, .builtin-actions input { cursor: pointer; width: 18px; height: 18px; margin: 0; accent-color: var(--accent-600); }
+.builtin-actions label { flex: 1; font-size: .85rem; }
+.media-item:has(.builtin-actions input:checked) { border-color: var(--accent); background: var(--accent-50); }
+.media-item:has(.builtin-actions) { cursor: default; }
 .media-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 12px; }
 .media-item { position: relative; border: 2px solid transparent; border-radius: 12px; overflow: hidden; background: #f3f0e9; cursor: pointer; padding: 0; text-align: start; }
 .media-item:hover { border-color: var(--line-strong); }

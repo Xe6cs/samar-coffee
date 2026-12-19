@@ -70,6 +70,7 @@ const db = require('./db');
 const auth = require('./auth');
 const contentStore = require('./content-store');
 const mediaService = require('./media/media-service');
+const builtinLibrary = require('./media/builtin-library');
 const mediaStorage = require('./media/storage');
 const { ensureRuntimeReady } = require('./runtime-readiness');
 
@@ -339,6 +340,17 @@ const IMG_SIG = [
   { ext: '.webp', test: b => b.slice(0, 4).toString() === 'RIFF' && b.slice(8, 12).toString() === 'WEBP' },
   { ext: '.gif', test: b => b.slice(0, 4).toString() === 'GIF8' }
 ];
+const BUILTIN_FILE = path.join(DATA, 'builtin-media.json');
+function fileBuiltinState() {
+  try {
+    const state = JSON.parse(fs.readFileSync(BUILTIN_FILE, 'utf8'));
+    if (Number.isSafeInteger(state.builtinRevision) && Array.isArray(state.builtinTrash)) return state;
+  } catch (e) {
+    if (e.code === 'ENOENT') return builtinLibrary.empty();
+  }
+  throw db.httpError(503, 'builtin_library_unavailable', 'تعذّر قراءة حالة مكتبة الصور');
+}
+
 async function listMedia() {
   const used = JSON.stringify(await currentContent());
   const out = [];
@@ -470,7 +482,28 @@ async function adminApi(req, res, parts, url) {
   }
   if (a === 'media' && M === 'GET') {
     if (DB_MODE) return json(res, 200, await mediaService.listMedia());
-    return json(res, 200, { items: await listMedia(), trash: [] });
+    return json(res, 200, builtinLibrary.list(await listMedia(), fileBuiltinState()));
+  }
+  if (a === 'media' && b === 'builtin' && M !== 'GET') {
+    if (M !== 'POST' || parts.length !== 3 || !['trash', 'restore'].includes(c)) {
+      return json(res, 400, { error: 'الصور الأصلية لا تدعم الحذف النهائي', code: 'invalid_builtin_action' });
+    }
+    if (DB_MODE) requireWrite(user);
+    const batch = builtinLibrary.request(c, await readJson(req, 64 * 1024), user && user.id);
+    if (DB_MODE) {
+      const outcome = await mediaService.changeBuiltinLibrary(batch);
+      return json(res, outcome.httpStatus, outcome.body);
+    }
+    const items = await listMedia();
+    const state = fileBuiltinState();
+    if (state.operationId === batch.operationId) {
+      if (state.requestHash !== batch.requestHash) throw db.httpError(409, 'operation_id_reused', 'الطلب مختلف');
+      const { requestHash, ...receipt } = state;
+      return json(res, 200, { ...receipt, replay: true });
+    }
+    const next = builtinLibrary.change(items, state, batch);
+    writeJsonAtomic(BUILTIN_FILE, { ...next, requestHash: batch.requestHash });
+    return json(res, 200, next);
   }
   if (a === 'media' && !b && M === 'POST') {
     if (DB_MODE) {

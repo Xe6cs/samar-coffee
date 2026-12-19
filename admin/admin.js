@@ -1458,13 +1458,13 @@
     var activeGrid = h('div', { class: 'media-grid' }, h('div', { class: 'loading' }, h('div', { class: 'spinner' })));
     var trashGrid = h('div', { class: 'media-grid' });
     var trashCard = h('div', { class: 'card', hidden: true }, h('h3', { text: 'سلة المهملات' }),
-      h('p', { class: 'group-hint', text: 'الصور في السلة لا تظهر للزوار. يمكن استعادتها، والحذف النهائي متاح للمالك فقط بعد التأكيد.' }), trashGrid);
+      h('p', { class: 'group-hint', text: 'استعد الصور الأصلية لإتاحتها في المكتبة من جديد. الحذف النهائي متاح للمالك للصور المرفوعة فقط.' }), trashGrid);
 
     function draftUses(url) {
       try { return !!url && JSON.stringify(state.draft || {}).indexOf(url) !== -1; } catch (e) { return false; }
     }
     function usageText(it) {
-      if (it.builtin) return 'صورة أصلية في التصميم' + (it.draft ? ' · مستخدمة في المسودة' : '');
+      if (it.builtin) return 'أصلية' + (it.published ? ' · منشورة' : it.draft ? ' · في المسودة' : it.used ? ' · مستخدمة' : '');
       if (!it.used) return 'غير مستخدمة';
       var parts = [];
       if (it.versionCount) parts.push('مستخدمة في ' + NF.format(it.versionCount) + ' إصدار' + (it.published ? ' (منها المنشور)' : ''));
@@ -1536,10 +1536,72 @@
       });
     }
 
+    var builtinBar = h('div', { class: 'builtin-bar', hidden: true });
+    var busy = false, loadId = 0;
+    function moveOriginals(action, items, revision) {
+      if (busy || !canWrite() || !items.length) return;
+      var trash = action === 'trash';
+      var names = items.map(function (it) { return it.name; }).join('، ');
+      var message = trash
+        ? 'ستُنقل الصور المحددة إلى السلة وتختفي من المكتبة وخيارات الصور. تبقى ظاهرة أينما استُخدمت في الموقع أو المسودة أو النسخ السابقة.'
+        : 'ستعود الصور المحددة إلى المكتبة وخيارات الصور.';
+      var title = trash ? 'حذف من مكتبة الصور' : 'استعادة إلى مكتبة الصور';
+      confirmDialog(title, message + '\n\n' + names, trash ? 'نقل إلى السلة' : 'استعادة', trash).then(function (ok) {
+        if (!ok || busy || !canWrite() || !builtinBar.isConnected) return;
+        busy = true;
+        var body = { urls: items.map(function (it) { return it.url; }).sort(), expectedRevision: revision };
+        body.operationId = operationFor('builtin-' + action, body);
+        api('POST', 'media/builtin/' + action, body).then(function (receipt) {
+          if (!receipt.ok || receipt.operationId !== body.operationId) throw new Error('تعذّر تأكيد العملية');
+          clearOperation();
+          toast(trash ? 'تم النقل إلى سلة المكتبة' : 'تمت الاستعادة إلى المكتبة');
+        }).catch(function (err) {
+          toast(err.message, 'error');
+        }).finally(function () { busy = false; if (builtinBar.isConnected) load(); });
+      });
+    }
+
+    function originalSelection(items, revision) {
+      var originals = items.filter(function (it) { return it.builtin; });
+      var boxes = new Map();
+      builtinBar.innerHTML = '';
+      builtinBar.hidden = !canWrite() || !originals.length;
+      if (builtinBar.hidden) return boxes;
+      var all = h('input', { type: 'checkbox', onchange: function () {
+        boxes.forEach(function (box) { box.checked = all.checked; });
+        refresh();
+      } });
+      var count = h('span', { role: 'status' });
+      var remove = h('button', { class: 'btn btn-sm btn-danger', type: 'button', text: 'حذف المحدد',
+        onclick: function () { moveOriginals('trash', selected(), revision); } });
+      function selected() { return originals.filter(function (it) { return boxes.get(it.url).checked; }); }
+      function refresh() {
+        var n = selected().length;
+        all.checked = n === originals.length;
+        all.indeterminate = n > 0 && !all.checked;
+        count.textContent = 'المحدد ' + NF.format(n) + ' من ' + NF.format(originals.length);
+        remove.disabled = !n;
+      }
+      originals.forEach(function (it) {
+        boxes.set(it.url, h('input', { type: 'checkbox', 'aria-label': 'تحديد ' + it.name, onchange: refresh }));
+      });
+      append(builtinBar, [h('label', {}, all, 'تحديد كل الصور الأصلية'), count, remove]);
+      refresh();
+      return boxes;
+    }
+
     function load() {
+      var id = ++loadId;
       api('GET', 'media').then(function (r) {
+        if (id !== loadId) return;
+        var boxes = originalSelection(r.items, r.builtinRevision);
         activeGrid.innerHTML = '';
         r.items.forEach(function (it) {
+          var originalActions = boxes.has(it.url) ? h('div', { class: 'mi-actions builtin-actions' },
+            h('label', {}, boxes.get(it.url), 'تحديد'),
+            h('button', { class: 'btn btn-sm btn-danger', type: 'button', text: 'حذف',
+              'aria-label': 'حذف ' + it.name + ' من المكتبة',
+              onclick: function () { moveOriginals('trash', [it], r.builtinRevision); } })) : null;
           var del = (!it.builtin && writable) ? h('button', {
             class: 'icon-btn danger mi-del', type: 'button', 'aria-label': 'نقل ' + it.name + ' إلى السلة', title: it.used ? 'مستخدمة — لا يمكن نقلها' : 'نقل إلى سلة المهملات',
             html: svg('trash'), onclick: function (e) { e.stopPropagation(); trashItem(it); }
@@ -1549,25 +1611,35 @@
             h('span', { class: 'mi-cap', text: it.name }),
             h('span', { class: 'mi-sub', text: fmtBytes(it.size) + (it.width ? ' · ' + NF.format(it.width) + '×' + NF.format(it.height) : '') }),
             h('span', { class: 'mi-badge' + (it.used ? ' used' : ''), text: usageText(it) }),
-            del));
+            originalActions, del));
         });
         if (!r.items.length) activeGrid.appendChild(h('p', { class: 'group-hint', text: 'لا توجد صور بعد.' }));
 
         trashGrid.innerHTML = '';
         (r.trash || []).forEach(function (it) {
           var actions = h('div', { class: 'mi-actions' },
-            writable ? h('button', { class: 'btn btn-sm', type: 'button', text: 'استعادة', onclick: function () { restoreItem(it); } }) : null,
-            owner ? h('button', { class: 'btn btn-sm btn-danger', type: 'button', text: 'حذف نهائي', onclick: function () { purgeItem(it); } }) : null);
+            (it.builtin ? canWrite() : writable) ? h('button', { class: 'btn btn-sm', type: 'button', text: 'استعادة',
+              'aria-label': 'استعادة ' + it.name, onclick: function () {
+                if (it.builtin) moveOriginals('restore', [it], r.builtinRevision);
+                else restoreItem(it);
+              } }) : null,
+            owner && !it.builtin ? h('button', { class: 'btn btn-sm btn-danger', type: 'button', text: 'حذف نهائي', onclick: function () { purgeItem(it); } }) : null);
           trashGrid.appendChild(h('div', { class: 'media-item trashed', title: it.url },
             mediaThumb(it),
             h('span', { class: 'mi-cap', text: it.name }),
             h('span', { class: 'mi-sub', text: 'حُذفت ' + (it.trashedAt ? DT_BAGHDAD.format(new Date(it.trashedAt)) : '') }),
-            h('span', { class: 'mi-badge', text: 'في السلة' }),
+            h('span', { class: 'mi-badge', text: it.builtin ? 'أصلية · في السلة' : 'في السلة' }),
             actions));
         });
         if (!(r.trash || []).length) trashGrid.appendChild(h('p', { class: 'group-hint', text: 'سلة المهملات فارغة.' }));
         trashCard.hidden = false;
-      }).catch(function (e) { activeGrid.innerHTML = ''; activeGrid.appendChild(h('p', { text: e.message })); });
+      }).catch(function (e) {
+        if (id !== loadId) return;
+        builtinBar.hidden = true;
+        trashCard.hidden = true;
+        activeGrid.innerHTML = '';
+        append(activeGrid, [h('p', { text: e.message }), h('button', { class: 'btn btn-sm', type: 'button', text: 'إعادة التحميل', onclick: load })]);
+      });
     }
 
     if (writable) {
@@ -1576,7 +1648,7 @@
       editor.appendChild(h('div', { class: 'callout' }, h('span', { html: svg('info') }), h('span', { text: 'دورك للقراءة والمعاينة فقط: يمكنك تصفح الصور لكن لا يمكنك الرفع أو الحذف أو الاستعادة.' })));
     }
     editor.appendChild(h('div', { class: 'card' }, h('h3', { text: 'كل الصور' }),
-      h('p', { class: 'group-hint', text: 'لاستخدام صورة: افتح القسم الذي تريده واضغط «اختيار / رفع صورة». الصور الأصلية والصور المستخدمة في المسودة المحفوظة أو أي إصدار محميّة من الحذف.' }), activeGrid));
+      h('p', { class: 'group-hint', text: 'حذف الصور الأصلية ينقلها إلى سلة المكتبة فقط. تبقى الصور المستخدمة ظاهرة في الموقع والمسودة والنسخ السابقة.' }), builtinBar, activeGrid));
     editor.appendChild(trashCard);
     load();
   }

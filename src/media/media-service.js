@@ -23,6 +23,7 @@ const { storage } = require('./storage');
 const { inspectImage } = require('./image-info');
 const { collectRefs } = require('./refs');
 const { lockMedia } = require('./validate');
+const builtinLibrary = require('./builtin-library');
 
 const ROOT = process.env.LAMBDA_TASK_ROOT || path.join(__dirname, '..', '..');
 const maintenanceBudget = require('../maintenance-budget');
@@ -237,6 +238,36 @@ async function builtinItems(client) {
   return items.sort((a, b) => a.name.localeCompare(b.name));
 }
 
+// Completed, asset-less receipts hold a snapshot of the small built-in
+// catalog's trash. The media lock assigns revisions in commit order even
+// when two transactions start concurrently. No storage job is enqueued.
+async function builtinState(client) {
+  const { rows } = await client.query(
+    `select result from media_operations
+      where asset_id is null and status='completed'
+        and operation_type in ('trash','restore') and result ? 'builtinRevision'
+      order by (result->>'builtinRevision')::bigint desc limit 1`
+  );
+  return rows.length ? rows[0].result : builtinLibrary.empty();
+}
+
+async function changeBuiltinLibrary(batch) {
+  const { operationId, action, requestHash, userId, urls } = batch;
+  return db.withTransaction(async client => {
+    await lockMedia(client);
+    const replay = await beginOperation(client, { operationId, operationType: action, requestHash, userId });
+    if (replay) return replay;
+    const body = builtinLibrary.change(await builtinItems(client), await builtinState(client), batch);
+    await completeOperation(client, { operationId, httpStatus: 200, body });
+    await client.query(
+      `insert into audit_log (actor_id, action, entity_type, operation_id, detail)
+       values ($1, $2, 'builtin_library', $3, $4::jsonb)`,
+      [userId, 'builtin_' + action, operationId, JSON.stringify({ urls, revision: body.builtinRevision })]
+    );
+    return { httpStatus: 200, body };
+  });
+}
+
 async function listMedia() {
   return db.withTransaction(async client => {
     const active = await managedAssets(client, ['active']);
@@ -247,9 +278,11 @@ async function listMedia() {
       used: row.used, versionCount: row.version_count, published: row.published, draft: row.draft,
       locations: locs.get(String(row.id)) || []
     });
+    const builtins = builtinLibrary.list(await builtinItems(client), await builtinState(client));
     return {
-      items: (await builtinItems(client)).concat(active.map(decorate)),
-      trash: trashed.map(decorate)
+      builtinRevision: builtins.builtinRevision,
+      items: builtins.items.concat(active.map(decorate)),
+      trash: builtins.trash.concat(trashed.map(decorate))
     };
   }, { consistentRead: true });
 }
@@ -1167,6 +1200,7 @@ module.exports = {
   MAX_UPLOAD,
   MAX_DIMENSION,
   listMedia,
+  changeBuiltinLibrary,
   usageOf,
   upload,
   createUploadIntent,
